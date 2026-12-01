@@ -1,0 +1,80 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import { AppConfig, EngineStatus, EngineType, SystemMetrics, TaskItem } from './types';
+
+const api = {
+  getInitialState: (): Promise<{
+    config: AppConfig;
+    tasks: TaskItem[];
+    engines: EngineStatus[];
+    globalRunning: boolean;
+    paths: { baseDir: string; defaultDownloadsDir: string; binDir: string; isPortable: boolean };
+  }> => ipcRenderer.invoke('app:get-initial-state'),
+
+  updateConfig: (partial: Partial<AppConfig>): Promise<AppConfig> =>
+    ipcRenderer.invoke('config:update', partial),
+
+  selectFolder: (defaultPath?: string): Promise<string | null> =>
+    ipcRenderer.invoke('dialog:select-folder', defaultPath),
+
+  selectFile: (filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null> =>
+    ipcRenderer.invoke('dialog:select-file', filters),
+
+  addUrls: (rawInput: string, group?: string, engine?: EngineType): Promise<TaskItem[]> =>
+    ipcRenderer.invoke('tasks:add', { rawInput, group, engine }),
+
+  pauseTask: (id: string): Promise<void> => ipcRenderer.invoke('tasks:pause', id),
+  resumeTask: (id: string): Promise<void> => ipcRenderer.invoke('tasks:resume', id),
+  restartTask: (id: string): Promise<void> => ipcRenderer.invoke('tasks:restart', id),
+  restartAllUnfinished: (): Promise<void> => ipcRenderer.invoke('tasks:restart-unfinished'),
+  removeTasks: (ids: string[], deleteFiles: boolean): Promise<void> =>
+    ipcRenderer.invoke('tasks:remove', { ids, deleteFiles }),
+  clearCompleted: (): Promise<void> => ipcRenderer.invoke('tasks:clear-completed'),
+  updateTaskMeta: (id: string, patch: Partial<TaskItem>): Promise<TaskItem | null> =>
+    ipcRenderer.invoke('tasks:update-meta', { id, patch }),
+  saveTasksNow: (): Promise<void> => ipcRenderer.invoke('tasks:save-now'),
+  exportTasks: (ids: string[]): Promise<boolean> => ipcRenderer.invoke('tasks:export', ids),
+  importTasks: (): Promise<number> => ipcRenderer.invoke('tasks:import'),
+
+  setGlobalRunning: (running: boolean): Promise<void> =>
+    ipcRenderer.invoke('queue:set-global-running', running),
+
+  openFolder: (dirPath: string): Promise<void> => ipcRenderer.invoke('shell:open-folder', dirPath),
+  openExternal: (url: string): Promise<void> => ipcRenderer.invoke('shell:open-external', url),
+  previewTask: (taskId: string): Promise<boolean> => ipcRenderer.invoke('shell:preview-task', taskId),
+  copyText: (text: string): Promise<void> => ipcRenderer.invoke('clipboard:write', text),
+
+  refreshEngines: (): Promise<EngineStatus[]> => ipcRenderer.invoke('engines:refresh'),
+  checkPublicIp: (): Promise<string> => ipcRenderer.invoke('network:check-ip'),
+
+  getCookies: (): Promise<string> => ipcRenderer.invoke('cookies:get'),
+  saveCookies: (content: string): Promise<void> => ipcRenderer.invoke('cookies:save', content),
+  importCookiesFile: (): Promise<boolean> => ipcRenderer.invoke('cookies:import-file'),
+  exportCookiesFile: (): Promise<boolean> => ipcRenderer.invoke('cookies:export-file'),
+  clearCookies: (): Promise<void> => ipcRenderer.invoke('cookies:clear'),
+
+  minimizeToTray: (): Promise<void> => ipcRenderer.invoke('window:minimize-tray'),
+  closeWindow: (): Promise<void> => ipcRenderer.invoke('window:close'),
+  minimizeWindow: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
+  toggleMaximizeWindow: (): Promise<void> => ipcRenderer.invoke('window:toggle-maximize'),
+
+  onTasksUpdated: (cb: (tasks: TaskItem[]) => void) => {
+    const listener = (_: unknown, tasks: TaskItem[]) => cb(tasks);
+    ipcRenderer.on('tasks:updated', listener);
+    return () => ipcRenderer.removeListener('tasks:updated', listener);
+  },
+
+  onMetricsUpdated: (cb: (metrics: SystemMetrics) => void) => {
+    const listener = (_: unknown, metrics: SystemMetrics) => cb(metrics);
+    ipcRenderer.on('system:metrics', listener);
+    return () => ipcRenderer.removeListener('system:metrics', listener);
+  },
+
+  onToast: (cb: (msg: string) => void) => {
+    const listener = (_: unknown, msg: string) => cb(msg);
+    ipcRenderer.on('ui:toast', listener);
+    return () => ipcRenderer.removeListener('ui:toast', listener);
+  }
+};
+
+contextBridge.exposeInMainWorld('omnidl', api);
+export type OmniDlApi = typeof api;

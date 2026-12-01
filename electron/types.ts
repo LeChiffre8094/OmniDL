@@ -1,0 +1,191 @@
+export type EngineType = 'gallery-dl' | 'yt-dlp' | 'http';
+
+export type TaskStatus =
+  | 'queued'
+  | 'parsing'
+  | 'downloading'
+  | 'compressing'
+  | 'paused'
+  | 'completed'
+  | 'error';
+
+export type ColorTag =
+  | ''
+  | 'red'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'cyan'
+  | 'purple'
+  | 'gray';
+
+export type ArchiveFormat = 'none' | 'zip' | 'cbz';
+
+export type AfterAllDoneAction = 'none' | 'notify' | 'quit';
+
+export interface CompressionRule {
+  id: string;
+  target: string; // e.g. 'gallery-dl', 'gofile.io', 'bunkr', 'yt-dlp'
+  format: ArchiveFormat;
+  deleteAfter: boolean;
+}
+
+export interface CustomRouteRule {
+  id: string;
+  name: string;
+  domainPattern: string; // substring or regex, e.g. "gofile.io,bunkr"
+  engine: EngineType;
+  extraArgs: string;
+  enabled: boolean;
+}
+
+export interface AppConfig {
+  general: {
+    language: 'zh-CN' | 'en-US';
+    saveDir: string;
+    separateByEngine: boolean;
+    folderNameTemplate: string;
+    playlistSingleFolder: boolean;
+    countPlaylistFiles: boolean;
+  };
+  network: {
+    maxConcurrentTasks: number;
+    maxThreadsPerTask: number;
+    proxyEnabled: boolean;
+    proxyProtocol: 'http' | 'socks5';
+    proxyHost: string;
+    proxyPort: number;
+    proxyUser: string;
+    proxyPass: string;
+    speedLimitEnabled: boolean;
+    speedLimitKBps: number;
+  };
+  appearance: {
+    themePreset: 'emerald' | 'ocean' | 'violet';
+    customAccentEnabled: boolean;
+    customAccentColor: string;
+    darkMode: boolean;
+    followSystemTheme: boolean;
+    uiScale: number; // 80 - 150
+    opacity: number; // 50 - 100
+    alwaysOnTop: boolean;
+    hideThumbnails: boolean;
+    thumbnailSize: number; // 1 - 5
+    backgroundImage: string;
+    fontFamily: string;
+  };
+  compression: {
+    defaultFormat: ArchiveFormat;
+    defaultDeleteAfter: boolean;
+    rules: CompressionRule[];
+  };
+  engines: {
+    galleryDlPath: string;
+    ytDlpPath: string;
+    ffmpegPath: string;
+    customRoutes: CustomRouteRule[];
+  };
+  advanced: {
+    minimizeToTray: boolean;
+    closeToTray: boolean;
+    showTrayMinimizeNotice: boolean;
+    notifyTaskDone: boolean;
+    notifyAllDone: boolean;
+    monitorClipboard: boolean;
+    deleteWithoutConfirm: boolean;
+    deleteToTrash: boolean;
+    soundOnClipboard: boolean;
+    soundOnDone: boolean;
+    autoStartUnfinished: boolean;
+    autoSaveMinutes: number;
+    bossKeyEnabled: boolean;
+    bossKeyShortcut: string;
+    launchAtStartup: boolean;
+    preventSleep: boolean;
+    rememberWindowBounds: boolean;
+    excludeExtensions: string;
+    httpApiEnabled: boolean;
+    httpApiPort: number;
+    showMemoryUsage: boolean;
+    afterAllDone: AfterAllDoneAction;
+  };
+  sites: {
+    youtube: {
+      format: 'mp4' | 'mkv' | 'webm' | 'mp3' | 'm4a';
+      resolution: 'best' | '2160' | '1440' | '1080' | '720' | '480';
+      filenameTemplate: string;
+      downloadSubtitles: boolean;
+      subtitleLangs: string;
+      downloadThumbnail: boolean;
+      addChapters: boolean;
+      setModifiedToUploadDate: boolean;
+      codecPriority: 'av1' | 'vp9' | 'h264';
+    };
+    pixiv: {
+      filenameTemplate: string;
+      includeTags: string;
+    };
+    instagram: {
+      filenameTemplate: string;
+      includeStories: boolean;
+    };
+    twitter: {
+      filenameTemplate: string;
+      includeRetweets: boolean;
+    };
+  };
+  windowBounds?: {
+    x?: number;
+    y?: number;
+    width: number;
+    height: number;
+  };
+}
+
+export interface TaskItem {
+  id: string;
+  url: string;
+  title: string;
+  engine: EngineType;
+  status: TaskStatus;
+  saveDir: string;
+  outputDir: string;
+  archivePath?: string;
+  totalFiles: number;
+  completedFiles: number;
+  progress: number; // 0 - 100
+  speedBytesPerSec: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  fileNames: string[];
+  thumbnailPath?: string;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  elapsedMs: number;
+  pinned: boolean;
+  locked: boolean;
+  colorTag: ColorTag;
+  group: string;
+  note: string;
+  errorMessage?: string;
+  commandPreview?: string;
+  logs: string[];
+}
+
+export interface EngineStatus {
+  name: 'gallery-dl' | 'yt-dlp' | 'ffmpeg';
+  available: boolean;
+  resolvedPath: string;
+  source: 'portable' | 'bundled' | 'custom' | 'system' | 'missing';
+  version: string;
+}
+
+export interface SystemMetrics {
+  rssMB: number;
+  heapUsedMB: number;
+  activeDownloads: number;
+  totalSpeedBytesPerSec: number;
+  globalRunning: boolean;
+  clipboardMonitoring: boolean;
+}
