@@ -565,13 +565,7 @@ export class DownloadManager extends EventEmitter {
     if (task.engine === 'gallery-dl') {
       this.runGalleryDl(task, config);
     } else if (task.engine === 'yt-dlp') {
-      fs.mkdirSync(task.outputDir, { recursive: true });
-    // Initialize baseline bytes from existing files on disk so resume never reports a fake speed spike!
-    const baselineStats = scanDirectoryStats(task.outputDir);
-    handle.lastBytes = baselineStats.totalBytes;
-    handle.lastTick = Date.now();
-    task.downloadedBytes = baselineStats.totalBytes;
-    task.completedFiles = baselineStats.files.length;
+        fs.mkdirSync(task.outputDir, { recursive: true });
       this.runYtDlp(task, config);
     } else {
       fs.mkdirSync(task.outputDir, { recursive: true });
@@ -747,6 +741,12 @@ export class DownloadManager extends EventEmitter {
     }
 
     fs.mkdirSync(task.outputDir, { recursive: true });
+    // Initialize baseline bytes from existing files on disk so resume never reports a fake speed spike!
+    const baselineStats = scanDirectoryStats(task.outputDir);
+    handle.lastBytes = baselineStats.totalBytes;
+    handle.lastTick = Date.now();
+    task.downloadedBytes = baselineStats.totalBytes;
+    task.completedFiles = baselineStats.files.length;
     this.appendLog(
       task,
       `元数据已解析 -> 网盘: ${task.siteName} | 合集: ${task.albumName || '(默认)'} | 识别码: ${
