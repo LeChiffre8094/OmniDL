@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -30,8 +30,30 @@ interface Props {
 }
 
 export const ContextMenu: React.FC<Props> = ({ x, y, task, groups, onClose, onAction }) => {
-  const safeX = Math.min(x, window.innerWidth - 260);
-  const safeY = Math.min(y, window.innerHeight - 460);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>({
+    left: Math.max(8, Math.min(x, window.innerWidth - 260)),
+    top: Math.max(8, Math.min(y, window.innerHeight - 540))
+  });
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    let nextLeft = x;
+    let nextTop = y;
+
+    if (nextLeft + rect.width + pad > window.innerWidth) {
+      nextLeft = Math.max(pad, window.innerWidth - rect.width - pad);
+    }
+    if (nextTop + rect.height + pad > window.innerHeight) {
+      // Flip upward if there is room, otherwise clamp neatly inside viewport
+      nextTop = Math.max(pad, window.innerHeight - rect.height - pad);
+    }
+
+    setPos({ left: Math.max(pad, nextLeft), top: Math.max(pad, nextTop) });
+  }, [x, y]);
 
   const trigger = (action: string, payload?: any) => {
     onAction(action, payload);
@@ -40,8 +62,9 @@ export const ContextMenu: React.FC<Props> = ({ x, y, task, groups, onClose, onAc
 
   return (
     <div
+      ref={menuRef}
       className="context-menu"
-      style={{ left: Math.max(8, safeX), top: Math.max(8, safeY) }}
+      style={{ left: pos.left, top: pos.top }}
       onClick={(e) => e.stopPropagation()}
     >
       <div className="context-quickbar">

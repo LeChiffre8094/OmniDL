@@ -6,7 +6,7 @@ import http from 'http';
 import https from 'https';
 import path from 'path';
 import { EngineManager } from './engines';
-import { probeBunkrAlbumHtml, runNativeFilesterFallback } from './filester';
+import { discoverFilesterSubfolders, FilesterDiscoveryResult, probeBunkrAlbumHtml, runNativeFilesterFallback } from './filester';
 import {
   formatTaskDisplayTitle,
   parseUrlIdentity,
@@ -545,13 +545,22 @@ export class DownloadManager extends EventEmitter {
 
     // 1. Pre-flight metadata probe to resolve real album/creator name, code & total file count
     this.appendLog(task, '正在探测网盘合集名称与文件数量...');
-    const [probed, bunkrHtml] = await Promise.all([
+    const [probed, bunkrHtml, filesterInfo] = await Promise.all([
       this.probeGalleryMetadata(resolved.path, [...commonArgs, ...extraCliArgs], task.url),
-      task.siteName === 'bunkr' ? probeBunkrAlbumHtml(task.url) : Promise.resolve<{ albumName?: string; totalFiles?: number }>({})
+      task.siteName === 'bunkr'
+        ? probeBunkrAlbumHtml(task.url)
+        : Promise.resolve<{ albumName?: string; totalFiles?: number }>({}),
+      task.siteName === 'filester'
+        ? discoverFilesterSubfolders(task.url)
+        : Promise.resolve<FilesterDiscoveryResult>({ directFileCount: 0, totalFiles: 0, subfolders: [] })
     ]);
     if (bunkrHtml.albumName && !probed.albumName) probed.albumName = bunkrHtml.albumName;
     if (bunkrHtml.totalFiles && bunkrHtml.totalFiles > (probed.totalFiles || 0)) {
       probed.totalFiles = bunkrHtml.totalFiles;
+    }
+    if (filesterInfo.albumName && !probed.albumName) probed.albumName = filesterInfo.albumName;
+    if (filesterInfo.totalFiles > (probed.totalFiles || 0)) {
+      probed.totalFiles = filesterInfo.totalFiles;
     }
 
     if (handle.pausedByUser) return;
@@ -629,12 +638,115 @@ export class DownloadManager extends EventEmitter {
     }
 
     if (extraCliArgs.length > 0) args.push(...extraCliArgs);
+
+    const env = buildChildEnv(config);
+
+    // If Filester root contains nested subfolders, run gallery-dl for each discovered subfolder preserving hierarchy
+    if (task.siteName === 'filester' && filesterInfo.subfolders.length > 0) {
+      this.appendLog(
+        task,
+        `检测到 Filester 含 ${filesterInfo.subfolders.length} 个子文件夹（预计共 ${filesterInfo.totalFiles} 个文件），开始逐目录拉取...`
+      );
+      task.status = 'downloading';
+      this.emit('tasks-updated', this.store.getTasks());
+
+      const targets: Array<{ url: string; dir: string; label: string }> = [];
+      if (filesterInfo.directFileCount > 0) {
+        targets.push({ url: task.url, dir: task.outputDir, label: '(根目录)' });
+      }
+      for (const sub of filesterInfo.subfolders) {
+        targets.push({
+          url: sub.url,
+          dir: path.join(task.outputDir, sub.relPath),
+          label: sub.relPath
+        });
+      }
+
+      handle.pollTimer = setInterval(() => {
+        const now = Date.now();
+        const stats = scanDirectoryStats(task.outputDir);
+        const dtSec = Math.max(0.2, (now - handle.lastTick) / 1000);
+        const deltaBytes = Math.max(0, stats.totalBytes - handle.lastBytes);
+
+        task.downloadedBytes = stats.totalBytes;
+        task.speedBytesPerSec = Math.round(deltaBytes / dtSec);
+        task.completedFiles = stats.files.length;
+        if (stats.files.length > task.totalFiles) task.totalFiles = stats.files.length;
+        task.fileNames = stats.files;
+        if (stats.firstImage && !task.thumbnailPath) task.thumbnailPath = stats.firstImage;
+        if (task.startedAt) task.elapsedMs = now - task.startedAt;
+        if (stats.activePartName) {
+          task.currentFileName = stats.activePartName;
+          task.progress = Math.min(95, Math.max(8, (task.progress + 7) % 95));
+        } else if (task.totalFiles > 0) {
+          task.progress = Math.min(99, Math.round((task.completedFiles / task.totalFiles) * 100));
+        }
+
+        handle.lastBytes = stats.totalBytes;
+        handle.lastTick = now;
+        this.emit('tasks-updated', this.store.getTasks());
+      }, 800);
+
+      for (let i = 0; i < targets.length; i++) {
+        if (handle.pausedByUser) return;
+        const tgt = targets[i];
+        fs.mkdirSync(tgt.dir, { recursive: true });
+        // Replace -D <outputDir> with target subfolder dir
+        const subArgs = [...args];
+        const dIdx = subArgs.indexOf('-D');
+        if (dIdx >= 0 && dIdx + 1 < subArgs.length) subArgs[dIdx + 1] = tgt.dir;
+        subArgs.push(tgt.url);
+
+        task.commandPreview = `"${resolved.path}" ${subArgs.join(' ')}`;
+        this.appendLog(task, `[子目录 ${i + 1}/${targets.length}] ${tgt.label} -> ${tgt.url}`);
+        this.emit('tasks-updated', this.store.getTasks());
+
+        await new Promise<void>((resolveSub) => {
+          const subProc = spawn(resolved.path, subArgs, { env, windowsHide: true });
+          handle.proc = subProc;
+          const onSubOut = (chunk: Buffer, isErr: boolean) => {
+            for (const line of chunk.toString('utf8').split(/\r?\n/).filter(Boolean)) {
+              this.appendLog(task, isErr ? `[stderr] ${line}` : line);
+              const trimmed = line.replace(/^#\s*/, '').trim();
+              if (trimmed && !isErr && (trimmed.includes(path.sep) || trimmed.includes('/'))) {
+                task.currentFileName = path.basename(trimmed);
+              }
+            }
+          };
+          subProc.stdout.on('data', (c) => onSubOut(c, false));
+          subProc.stderr.on('data', (c) => onSubOut(c, true));
+          subProc.on('error', (err) => {
+            this.appendLog(task, `[子目录错误] ${err.message}`);
+            resolveSub();
+          });
+          subProc.on('close', () => resolveSub());
+        });
+      }
+
+      const wasPaused = handle.pausedByUser;
+      this.cleanupActive(task.id);
+      if (wasPaused) return;
+
+      const finalStats = scanDirectoryStats(task.outputDir);
+      task.downloadedBytes = finalStats.totalBytes;
+      task.fileNames = finalStats.files;
+      task.completedFiles = finalStats.files.length;
+      task.totalFiles = Math.max(task.totalFiles, finalStats.files.length);
+      if (finalStats.firstImage) task.thumbnailPath = finalStats.firstImage;
+
+      if (finalStats.files.length > 0) {
+        await this.completeTaskWithPostProcess(task, config);
+      } else {
+        this.failTask(task, 'Filester 子目录均未下载到文件（请点「信息」查看日志）');
+      }
+      return;
+    }
+
     args.push(task.url);
 
     task.commandPreview = `"${resolved.path}" ${args.join(' ')}`;
     this.appendLog(task, `启动命令: ${task.commandPreview}`);
 
-    const env = buildChildEnv(config);
     const proc = spawn(resolved.path, args, { env, windowsHide: true });
     handle.proc = proc;
 
@@ -644,6 +756,9 @@ export class DownloadManager extends EventEmitter {
       const dtSec = Math.max(0.2, (now - handle.lastTick) / 1000);
       const deltaBytes = Math.max(0, stats.totalBytes - handle.lastBytes);
 
+      if (task.status === 'parsing' && (stats.totalBytes > 0 || stats.activePartName || stats.files.length > 0)) {
+        task.status = 'downloading';
+      }
       task.downloadedBytes = stats.totalBytes;
       task.speedBytesPerSec = Math.round(deltaBytes / dtSec);
       task.completedFiles = stats.files.length;

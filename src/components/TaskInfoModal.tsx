@@ -15,7 +15,7 @@ export const TaskInfoModal: React.FC<Props> = ({ task, onClose }) => {
   const headerLines = [
     task.title,
     '',
-    `app: OmniDL v0.03`,
+    `app: OmniDL v0.04`,
     `uid: ${task.id}`,
     `site / album / code: ${task.siteName || '-'} / ${task.albumName || '-'} / ${task.linkCode || '-'}`,
     `input: ${task.url}`,
