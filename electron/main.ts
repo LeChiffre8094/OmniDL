@@ -231,9 +231,8 @@ function createWindow(): void {
 
   applyWindowConfig(config);
 
-  mainWindow.on('minimize', (e: Electron.Event) => {
+  mainWindow.on('minimize', () => {
     if (store.getConfig().advanced.minimizeToTray) {
-      e.preventDefault();
       mainWindow?.hide();
     }
   });
