@@ -34,10 +34,17 @@ let apiServer: http.Server | null = null;
 let isQuitting = false;
 
 function createTrayIcon() {
-  const svgPath = path.join(__dirname, '..', 'assets', 'icon.png');
-  if (fs.existsSync(svgPath)) {
-    const img = nativeImage.createFromPath(svgPath);
-    if (!img.isEmpty()) return img.resize({ width: 16, height: 16 });
+  const candidates = [
+    path.join(app.getAppPath(), 'assets', 'icon.ico'),
+    path.join(app.getAppPath(), 'assets', 'icon.png'),
+    path.join(__dirname, '..', 'assets', 'icon.ico'),
+    path.join(__dirname, '..', 'assets', 'icon.png')
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) return img.resize({ width: 16, height: 16 });
+    }
   }
   return nativeImage.createEmpty();
 }
@@ -72,10 +79,14 @@ function setupTray(): void {
     }
   ]);
   tray.setContextMenu(menu);
-  tray.on('double-click', () => {
-    mainWindow?.show();
-    mainWindow?.focus();
-  });
+  const restoreWin = () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  };
+  tray.on('click', restoreWin);
+  tray.on('double-click', restoreWin);
 }
 
 function applyWindowConfig(config: AppConfig): void {
@@ -133,9 +144,9 @@ function syncHttpApiServer(config: AppConfig): void {
         try {
           const parsed = JSON.parse(body);
           const url = String(parsed.url || '');
-          const added = downloader.addUrls(url, parsed.group || '');
+          const { added } = downloader.addUrls(url, parsed.group || '');
           if (added.length > 0) {
-            mainWindow?.webContents.send('ui:toast', `+ ${added[0].url}`);
+            mainWindow?.webContents.send('ui:toast', `+ ${added[0].title}`);
           }
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true, count: added.length }));
@@ -166,9 +177,11 @@ function startClipboardMonitor(): void {
     lastClipboardText = text;
 
     if (/^https?:\/\/\S+/i.test(text)) {
-      const added = downloader.addUrls(text);
+      const { added, duplicates } = downloader.addUrls(text);
       if (added.length > 0) {
-        mainWindow?.webContents.send('ui:toast', `+ ${added[0].url}`);
+        mainWindow?.webContents.send('ui:toast', `+ ${added[0].title}`);
+      } else if (duplicates.length > 0) {
+        mainWindow?.webContents.send('ui:toast', `已存在重复任务: ${duplicates[0].title}`);
       }
     }
   }, 900);
@@ -231,6 +244,20 @@ function createWindow(): void {
 
   applyWindowConfig(config);
 
+  // Native right-click menu (Cut/Copy/Paste/Select All) for URL input and text fields
+  mainWindow.webContents.on('context-menu', (_, params) => {
+    if (params.isEditable) {
+      const editMenu = Menu.buildFromTemplate([
+        { role: 'cut', label: '剪切', enabled: params.editFlags.canCut },
+        { role: 'copy', label: '复制', enabled: params.editFlags.canCopy },
+        { role: 'paste', label: '粘贴', enabled: params.editFlags.canPaste },
+        { type: 'separator' },
+        { role: 'selectAll', label: '全选', enabled: params.editFlags.canSelectAll }
+      ]);
+      editMenu.popup();
+    }
+  });
+
   mainWindow.on('minimize', () => {
     if (store.getConfig().advanced.minimizeToTray) {
       mainWindow?.hide();
@@ -291,9 +318,11 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('tasks:add', (_, { rawInput, group, engine }) => {
-    const added = downloader.addUrls(rawInput, group, engine);
+    const { added, duplicates } = downloader.addUrls(rawInput, group, engine);
     if (added.length > 0) {
-      mainWindow?.webContents.send('ui:toast', `+ ${added[0].url}`);
+      mainWindow?.webContents.send('ui:toast', `+ ${added[0].title}`);
+    } else if (duplicates.length > 0) {
+      mainWindow?.webContents.send('ui:toast', `已存在重复任务: ${duplicates[0].title}`);
     }
     return added;
   });
@@ -328,7 +357,7 @@ function registerIpc(): void {
     });
     if (res.canceled || !res.filePaths[0]) return 0;
     const content = fs.readFileSync(res.filePaths[0], 'utf8');
-    return downloader.addUrls(content).length;
+    return downloader.addUrls(content).added.length;
   });
 
   ipcMain.handle('queue:set-global-running', (_, running: boolean) =>
@@ -371,6 +400,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('clipboard:write', (_, text: string) => clipboard.writeText(text));
+  ipcMain.handle('clipboard:read', () => clipboard.readText());
 
   ipcMain.handle('engines:refresh', () => engines.getAllStatuses(store.getConfig()));
 

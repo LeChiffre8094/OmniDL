@@ -42,6 +42,7 @@ const api = {
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke('shell:open-external', url),
   previewTask: (taskId: string): Promise<boolean> => ipcRenderer.invoke('shell:preview-task', taskId),
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('clipboard:write', text),
+  readClipboard: (): Promise<string> => ipcRenderer.invoke('clipboard:read'),
 
   refreshEngines: (): Promise<EngineStatus[]> => ipcRenderer.invoke('engines:refresh'),
   checkPublicIp: (): Promise<string> => ipcRenderer.invoke('network:check-ip'),

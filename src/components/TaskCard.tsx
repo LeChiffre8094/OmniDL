@@ -42,7 +42,7 @@ interface Props {
 
 const STATUS_LABEL: Record<TaskItem['status'], string> = {
   queued: '排队中',
-  parsing: '解析中...',
+  parsing: '解析合集信息...',
   downloading: '下载中',
   compressing: '压缩打包中...',
   paused: '已暂停',
@@ -75,11 +75,18 @@ export const TaskCard: React.FC<Props> = ({
       ? 'task-title done'
       : 'task-title';
 
+  const currentIndex =
+    isRunning && task.totalFiles > 0
+      ? Math.min(task.totalFiles, task.completedFiles + 1)
+      : task.completedFiles;
+
   const countText =
     task.totalFiles > 0
-      ? `${task.completedFiles} / ${task.totalFiles}`
+      ? `${currentIndex} / ${task.totalFiles}`
+      : task.completedFiles > 0
+      ? `${task.completedFiles} 个文件`
       : task.status === 'completed'
-      ? `${task.completedFiles || 1} / ${task.completedFiles || 1}`
+      ? `${task.completedFiles} / ${task.completedFiles}`
       : `${task.progress.toFixed(0)}%`;
 
   return (
@@ -109,9 +116,24 @@ export const TaskCard: React.FC<Props> = ({
             )}
             {task.pinned && <Pin size={13} color="var(--accent)" />}
             {task.locked && <Lock size={13} color="var(--text-muted)" />}
-            <span className={titleClass} title={task.note ? `${task.title}\n注释: ${task.note}` : task.title}>
-              {task.title}
+            {task.siteName && <span className="site-pill">{task.siteName}</span>}
+            <span
+              className={titleClass}
+              title={
+                [
+                  task.title,
+                  task.albumName ? `合集/博主: ${task.albumName}` : '',
+                  task.linkCode ? `识别码: ${task.linkCode}` : '',
+                  task.note ? `注释: ${task.note}` : '',
+                  task.url
+                ]
+                  .filter(Boolean)
+                  .join('\n')
+              }
+            >
+              {task.albumName || task.title}
             </span>
+            {task.linkCode && <span className="code-pill">{task.linkCode}</span>}
             {task.group && <span className="engine-pill">{task.group}</span>}
           </div>
 
@@ -156,12 +178,13 @@ export const TaskCard: React.FC<Props> = ({
             <span className="task-count">
               {countText} · {STATUS_LABEL[task.status]}
               {task.downloadedBytes > 0 ? ` (${formatBytes(task.downloadedBytes)})` : ''}
+              {task.currentFileName && isRunning ? ` · ${task.currentFileName}` : ''}
             </span>
           </div>
 
           <span className="task-speed">
             {task.status === 'error'
-              ? task.errorMessage?.slice(0, 32) || '下载失败'
+              ? task.errorMessage?.slice(0, 36) || '下载失败'
               : formatSpeed(task.speedBytesPerSec)}
           </span>
         </div>

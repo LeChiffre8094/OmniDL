@@ -25,7 +25,7 @@ export type AfterAllDoneAction = 'none' | 'notify' | 'quit';
 
 export interface CompressionRule {
   id: string;
-  target: string; // e.g. 'gallery-dl', 'gofile.io', 'bunkr', 'yt-dlp'
+  target: string;
   format: ArchiveFormat;
   deleteAfter: boolean;
 }
@@ -33,7 +33,7 @@ export interface CompressionRule {
 export interface CustomRouteRule {
   id: string;
   name: string;
-  domainPattern: string; // substring or regex, e.g. "gofile.io,bunkr"
+  domainPattern: string;
   engine: EngineType;
   extraArgs: string;
   enabled: boolean;
@@ -51,6 +51,7 @@ export interface AppConfig {
   network: {
     maxConcurrentTasks: number;
     maxThreadsPerTask: number;
+    proxyMode: 'system' | 'direct' | 'custom';
     proxyEnabled: boolean;
     proxyProtocol: 'http' | 'socks5';
     proxyHost: string;
@@ -66,11 +67,11 @@ export interface AppConfig {
     customAccentColor: string;
     darkMode: boolean;
     followSystemTheme: boolean;
-    uiScale: number; // 80 - 150
-    opacity: number; // 50 - 100
+    uiScale: number;
+    opacity: number;
     alwaysOnTop: boolean;
     hideThumbnails: boolean;
-    thumbnailSize: number; // 1 - 5
+    thumbnailSize: number;
     backgroundImage: string;
     fontFamily: string;
   };
@@ -146,6 +147,10 @@ export interface TaskItem {
   id: string;
   url: string;
   title: string;
+  siteName: string; // e.g. 'bunkr', 'gofile', 'filester'
+  albumName: string; // e.g. 'e000e77'
+  linkCode: string; // e.g. 'SKtdcBtt', 'fe378ff6c93eda7e'
+  currentFileName?: string;
   engine: EngineType;
   status: TaskStatus;
   saveDir: string;
@@ -153,7 +158,7 @@ export interface TaskItem {
   archivePath?: string;
   totalFiles: number;
   completedFiles: number;
-  progress: number; // 0 - 100
+  progress: number;
   speedBytesPerSec: number;
   downloadedBytes: number;
   totalBytes: number;

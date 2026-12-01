@@ -1,4 +1,4 @@
-import { ChildProcess, spawn } from 'child_process';
+import { ChildProcess, execFile, spawn } from 'child_process';
 import crypto from 'crypto';
 import EventEmitter from 'events';
 import fs from 'fs';
@@ -6,7 +6,12 @@ import http from 'http';
 import https from 'https';
 import path from 'path';
 import { EngineManager } from './engines';
-import { extractInitialTitle, routeUrl, sanitizeFolderName } from './router';
+import {
+  formatTaskDisplayTitle,
+  parseUrlIdentity,
+  routeUrl,
+  sanitizeFolderName
+} from './router';
 import { StoreManager } from './store';
 import { AppConfig, ArchiveFormat, EngineType, TaskItem } from './types';
 import { createZipArchive } from './zipper';
@@ -22,6 +27,14 @@ interface ActiveProcess {
   pausedByUser?: boolean;
 }
 
+interface GalleryProbeMeta {
+  siteName?: string;
+  albumName?: string;
+  linkCode?: string;
+  totalFiles?: number;
+  fileSizes?: Record<string, number>;
+}
+
 function splitCliArgs(argString: string): string[] {
   const args: string[] = [];
   const regex = /[^\s"']+|"([^"]*)"|'([^']*)'/g;
@@ -33,25 +46,49 @@ function splitCliArgs(argString: string): string[] {
 }
 
 function buildProxyUrl(config: AppConfig): string | null {
-  if (!config.network.proxyEnabled || !config.network.proxyHost.trim()) return null;
+  const mode = config.network.proxyMode || (config.network.proxyEnabled ? 'custom' : 'system');
+  if (mode === 'direct') return '';
+  if (mode !== 'custom' || !config.network.proxyHost.trim()) return null;
   const proto = config.network.proxyProtocol || 'http';
-  const auth =
-    config.network.proxyUser.trim()
-      ? `${encodeURIComponent(config.network.proxyUser.trim())}:${encodeURIComponent(
-          config.network.proxyPass || ''
-        )}@`
-      : '';
+  const auth = config.network.proxyUser.trim()
+    ? `${encodeURIComponent(config.network.proxyUser.trim())}:${encodeURIComponent(
+        config.network.proxyPass || ''
+      )}@`
+    : '';
   return `${proto}://${auth}${config.network.proxyHost.trim()}:${config.network.proxyPort || 7897}`;
+}
+
+function buildChildEnv(config: AppConfig): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PYTHONUNBUFFERED: '1',
+    PYTHONIOENCODING: 'utf-8'
+  };
+  const mode = config.network.proxyMode || (config.network.proxyEnabled ? 'custom' : 'system');
+  if (mode === 'direct') {
+    delete env.HTTP_PROXY;
+    delete env.HTTPS_PROXY;
+    delete env.ALL_PROXY;
+    delete env.http_proxy;
+    delete env.https_proxy;
+    delete env.all_proxy;
+    env.NO_PROXY = '*';
+  }
+  return env;
 }
 
 function scanDirectoryStats(dir: string): {
   totalBytes: number;
   files: string[];
   firstImage?: string;
+  activePartName?: string;
+  activePartBytes?: number;
 } {
   let totalBytes = 0;
   const files: string[] = [];
   let firstImage: string | undefined;
+  let activePartName: string | undefined;
+  let activePartBytes = 0;
 
   if (!fs.existsSync(dir)) return { totalBytes, files };
 
@@ -70,7 +107,10 @@ function scanDirectoryStats(dir: string): {
         try {
           const st = fs.statSync(full);
           totalBytes += st.size;
-          if (!entry.name.endsWith('.part') && !entry.name.endsWith('.ytdl')) {
+          if (entry.name.endsWith('.part')) {
+            activePartName = entry.name.replace(/\.part$/, '');
+            activePartBytes = st.size;
+          } else if (!entry.name.endsWith('.ytdl')) {
             const rel = path.relative(dir, full);
             files.push(rel);
             if (!firstImage && IMAGE_EXTS.has(path.extname(entry.name).toLowerCase())) {
@@ -85,7 +125,81 @@ function scanDirectoryStats(dir: string): {
   };
 
   walk(dir);
-  return { totalBytes, files, firstImage };
+  return { totalBytes, files, firstImage, activePartName, activePartBytes };
+}
+
+function extractMetaFromGalleryJson(rawJson: string): GalleryProbeMeta {
+  const result: GalleryProbeMeta = { fileSizes: {} };
+  let enumeratedFiles = 0;
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return result;
+
+    // gallery-dl -j returns an array of [typeCode, ...payload] tuples.
+    // Code 2 = directory metadata dict, Code 3 = file [url, metadata dict]
+    for (const entry of parsed) {
+      if (Array.isArray(entry) && entry[0] === 3) {
+        enumeratedFiles++;
+        const fmeta = entry[2];
+        if (fmeta && typeof fmeta === 'object') {
+          const fname = fmeta.filename && fmeta.extension ? `${fmeta.filename}.${fmeta.extension}` : fmeta.name || fmeta.filename;
+          const fsize = Number(fmeta.size || fmeta.filesize || fmeta.file_size || 0);
+          if (fname && fsize > 0 && result.fileSizes) {
+            result.fileSizes[String(fname)] = fsize;
+          }
+        }
+      }
+      if (!Array.isArray(entry)) continue;
+      const metaObj =
+        entry[0] === 2 && typeof entry[1] === 'object'
+          ? entry[1]
+          : entry[0] === 3 && typeof entry[2] === 'object'
+          ? entry[2]
+          : null;
+      if (!metaObj) continue;
+
+      if (!result.siteName && typeof metaObj.category === 'string' && metaObj.category) {
+        result.siteName = metaObj.category;
+      }
+
+      const albumCandidate =
+        metaObj.album_name ||
+        metaObj.folder_name ||
+        metaObj.album ||
+        metaObj.gallery_title ||
+        metaObj.title ||
+        metaObj.folder ||
+        metaObj.name ||
+        metaObj.username ||
+        metaObj.author;
+      if (!result.albumName && typeof albumCandidate === 'string' && albumCandidate.trim()) {
+        result.albumName = albumCandidate.trim();
+      }
+
+      const idCandidate =
+        metaObj.album_id ||
+        metaObj.folder_id ||
+        metaObj.content_id ||
+        metaObj.gallery_id ||
+        metaObj.code ||
+        metaObj.id;
+      if (!result.linkCode && (typeof idCandidate === 'string' || typeof idCandidate === 'number')) {
+        result.linkCode = String(idCandidate).trim();
+      }
+
+      const countCandidate =
+        metaObj.count ?? metaObj.album_size ?? metaObj.total ?? metaObj.num_files;
+      if (!result.totalFiles && typeof countCandidate === 'number' && countCandidate > 0) {
+        result.totalFiles = countCandidate;
+      }
+    }
+    if (enumeratedFiles > 0) {
+      result.totalFiles = Math.max(result.totalFiles || 0, enumeratedFiles);
+    }
+  } catch {
+    // ignore malformed JSON
+  }
+  return result;
 }
 
 export class DownloadManager extends EventEmitter {
@@ -133,7 +247,10 @@ export class DownloadManager extends EventEmitter {
     return total;
   }
 
-  public addUrls(rawInput: string, group = '', forcedEngine?: EngineType): TaskItem[] {
+  public addUrls(rawInput: string, group = '', forcedEngine?: EngineType): {
+    added: TaskItem[];
+    duplicates: TaskItem[];
+  } {
     const lines = rawInput
       .split(/[\r\n]+/)
       .map((l) => l.trim())
@@ -141,23 +258,42 @@ export class DownloadManager extends EventEmitter {
 
     const config = this.store.getConfig();
     const added: TaskItem[] = [];
+    const duplicates: TaskItem[] = [];
     const tasks = this.store.getTasks();
 
     for (const url of lines) {
+      const identity = parseUrlIdentity(url);
+
+      // Duplicate check by exact URL or canonical (siteName + linkCode)
+      const existing = tasks.find((t) => {
+        if (t.url.trim().toLowerCase() === url.toLowerCase()) return true;
+        if (identity.linkCode && t.siteName === identity.siteName && t.linkCode === identity.linkCode) {
+          return true;
+        }
+        return false;
+      });
+      if (existing) {
+        duplicates.push(existing);
+        continue;
+      }
+
       const decision = routeUrl(url, config);
       const engine = forcedEngine || decision.engine;
       const id = crypto.randomBytes(6).toString('hex');
-      const title = extractInitialTitle(url);
+      const title = formatTaskDisplayTitle(identity.siteName, '', identity.linkCode);
 
       const baseDir = config.general.saveDir || this.store.paths.defaultDownloadsDir;
       const engineSub = config.general.separateByEngine ? engine : '';
-      const folderName = sanitizeFolderName(`${title}_${id.slice(0, 4)}`);
+      const folderName = sanitizeFolderName(title);
       const outputDir = path.join(baseDir, engineSub, folderName);
 
       const task: TaskItem = {
         id,
         url,
         title,
+        siteName: identity.siteName,
+        albumName: '',
+        linkCode: identity.linkCode,
         engine,
         status: this.globalRunning ? 'queued' : 'paused',
         saveDir: baseDir,
@@ -176,7 +312,11 @@ export class DownloadManager extends EventEmitter {
         colorTag: '',
         group,
         note: '',
-        logs: [`[${new Date().toLocaleTimeString()}] 任务已创建 -> 路由引擎: ${engine}`]
+        logs: [
+          `[${new Date().toLocaleTimeString()}] 任务已创建 -> 网盘: ${identity.siteName} | 识别码: ${
+            identity.linkCode || '-'
+          } | 路由引擎: ${engine}`
+        ]
       };
 
       tasks.unshift(task);
@@ -190,7 +330,7 @@ export class DownloadManager extends EventEmitter {
       this.pumpQueue();
     }
 
-    return added;
+    return { added, duplicates };
   }
 
   public updateTaskMeta(taskId: string, patch: Partial<TaskItem>): TaskItem | null {
@@ -270,7 +410,11 @@ export class DownloadManager extends EventEmitter {
     this.pumpQueue();
   }
 
-  public removeTasks(taskIds: string[], deleteFiles: boolean, moveToTrashFn?: (p: string) => Promise<void>): void {
+  public removeTasks(
+    taskIds: string[],
+    deleteFiles: boolean,
+    moveToTrashFn?: (p: string) => Promise<void>
+  ): void {
     const idSet = new Set(taskIds);
     const tasks = this.store.getTasks();
     const remaining: TaskItem[] = [];
@@ -326,8 +470,6 @@ export class DownloadManager extends EventEmitter {
 
   private startTask(task: TaskItem): void {
     const config = this.store.getConfig();
-    fs.mkdirSync(task.outputDir, { recursive: true });
-
     task.status = 'parsing';
     task.startedAt = Date.now();
     task.errorMessage = undefined;
@@ -336,15 +478,44 @@ export class DownloadManager extends EventEmitter {
     if (task.engine === 'gallery-dl') {
       this.runGalleryDl(task, config);
     } else if (task.engine === 'yt-dlp') {
+      fs.mkdirSync(task.outputDir, { recursive: true });
       this.runYtDlp(task, config);
     } else {
+      fs.mkdirSync(task.outputDir, { recursive: true });
       this.runDirectHttp(task, config);
     }
 
     this.emit('tasks-updated', this.store.getTasks());
   }
 
-  private runGalleryDl(task: TaskItem, config: AppConfig): void {
+  private probeGalleryMetadata(
+    binPath: string,
+    baseArgs: string[],
+    url: string
+  ): Promise<GalleryProbeMeta> {
+    return new Promise((resolve) => {
+      const probeArgs = ['-j', ...baseArgs, url];
+      execFile(
+        binPath,
+        probeArgs,
+        {
+          timeout: 30000,
+          maxBuffer: 16 * 1024 * 1024,
+          windowsHide: true,
+          env: buildChildEnv(this.store.getConfig())
+        },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve({});
+            return;
+          }
+          resolve(extractMetaFromGalleryJson(stdout));
+        }
+      );
+    });
+  }
+
+  private async runGalleryDl(task: TaskItem, config: AppConfig): Promise<void> {
     const resolved = this.engines.resolveBinary('gallery-dl', config);
     if (!resolved.path) {
       this.failTask(
@@ -354,20 +525,71 @@ export class DownloadManager extends EventEmitter {
       return;
     }
 
-    const args: string[] = ['-D', task.outputDir, '--retries', '5'];
+    // Reserve slot immediately so pumpQueue doesn't double-start during async probe
+    const handle: ActiveProcess = {
+      lastBytes: 0,
+      lastTick: Date.now()
+    };
+    this.active.set(task.id, handle);
 
+    const commonArgs: string[] = [];
     const proxy = buildProxyUrl(config);
-    if (proxy) args.push('--proxy', proxy);
-
+    if (proxy !== null) commonArgs.push('--proxy', proxy);
     if (this.store.hasCookies()) {
-      args.push('--cookies', this.store.paths.cookiesPath);
+      commonArgs.push('--cookies', this.store.paths.cookiesPath);
     }
+
+    const decision = routeUrl(task.url, config);
+    const extraCliArgs = decision.extraArgs.trim() ? splitCliArgs(decision.extraArgs) : [];
+
+    // 1. Pre-flight metadata probe to resolve real album/creator name, code & total file count
+    this.appendLog(task, '正在探测网盘合集名称与文件数量...');
+    const probed = await this.probeGalleryMetadata(
+      resolved.path,
+      [...commonArgs, ...extraCliArgs],
+      task.url
+    );
+
+    if (handle.pausedByUser) return;
+
+    if (probed.siteName && !task.siteName) task.siteName = probed.siteName;
+    if (probed.albumName) task.albumName = probed.albumName;
+    if (probed.linkCode && !task.linkCode) task.linkCode = probed.linkCode;
+    if (probed.totalFiles && probed.totalFiles > 0) task.totalFiles = probed.totalFiles;
+
+    // Update display title & folder name to: [site] albumName (linkCode)
+    const nextTitle = formatTaskDisplayTitle(task.siteName, task.albumName, task.linkCode);
+    task.title = nextTitle;
+    const baseDir = config.general.saveDir || this.store.paths.defaultDownloadsDir;
+    const engineSub = config.general.separateByEngine ? task.engine : '';
+    const desiredDir = path.join(baseDir, engineSub, sanitizeFolderName(nextTitle));
+    if (desiredDir !== task.outputDir) {
+      if (fs.existsSync(task.outputDir) && !fs.existsSync(desiredDir)) {
+        try {
+          fs.renameSync(task.outputDir, desiredDir);
+        } catch {
+          // keep desiredDir
+        }
+      }
+      task.outputDir = desiredDir;
+    }
+
+    fs.mkdirSync(task.outputDir, { recursive: true });
+    this.appendLog(
+      task,
+      `元数据已解析 -> 网盘: ${task.siteName} | 合集: ${task.albumName || '(默认)'} | 识别码: ${
+        task.linkCode || '-'
+      } | 预计文件数: ${task.totalFiles || '未知'}`
+    );
+    this.emit('tasks-updated', this.store.getTasks());
+
+    // 2. Build full download command
+    const args: string[] = ['-D', task.outputDir, '--retries', '5', ...commonArgs];
 
     if (config.network.speedLimitEnabled && config.network.speedLimitKBps > 0) {
       args.push('--limit-rate', `${config.network.speedLimitKBps}K`);
     }
 
-    // Apply site-specific gallery-dl options
     const lowerUrl = task.url.toLowerCase();
     if (lowerUrl.includes('pixiv.net') && config.sites.pixiv.filenameTemplate) {
       args.push('-o', `extractor.pixiv.filename=${config.sites.pixiv.filenameTemplate}`);
@@ -376,16 +598,21 @@ export class DownloadManager extends EventEmitter {
       if (config.sites.instagram.filenameTemplate) {
         args.push('-o', `extractor.instagram.filename=${config.sites.instagram.filenameTemplate}`);
       }
-      args.push('-o', `extractor.instagram.stories=${config.sites.instagram.includeStories ? 'true' : 'false'}`);
+      args.push(
+        '-o',
+        `extractor.instagram.stories=${config.sites.instagram.includeStories ? 'true' : 'false'}`
+      );
     }
     if (lowerUrl.includes('twitter.com') || lowerUrl.includes('x.com')) {
       if (config.sites.twitter.filenameTemplate) {
         args.push('-o', `extractor.twitter.filename=${config.sites.twitter.filenameTemplate}`);
       }
-      args.push('-o', `extractor.twitter.retweets=${config.sites.twitter.includeRetweets ? 'true' : 'false'}`);
+      args.push(
+        '-o',
+        `extractor.twitter.retweets=${config.sites.twitter.includeRetweets ? 'true' : 'false'}`
+      );
     }
 
-    // Apply exclude extensions filter if configured
     if (config.advanced.excludeExtensions.trim()) {
       const exts = config.advanced.excludeExtensions
         .split(/[,;\s]+/)
@@ -397,32 +624,16 @@ export class DownloadManager extends EventEmitter {
       }
     }
 
-    // Apply user custom route extraArgs if matched
-    const decision = routeUrl(task.url, config);
-    if (decision.extraArgs.trim()) {
-      args.push(...splitCliArgs(decision.extraArgs));
-    }
-
+    if (extraCliArgs.length > 0) args.push(...extraCliArgs);
     args.push(task.url);
 
     task.commandPreview = `"${resolved.path}" ${args.join(' ')}`;
     this.appendLog(task, `启动命令: ${task.commandPreview}`);
 
-    const env = {
-      ...process.env,
-      PYTHONUNBUFFERED: '1',
-      PYTHONIOENCODING: 'utf-8'
-    };
-
+    const env = buildChildEnv(config);
     const proc = spawn(resolved.path, args, { env, windowsHide: true });
-    const handle: ActiveProcess = {
-      proc,
-      lastBytes: 0,
-      lastTick: Date.now()
-    };
-    this.active.set(task.id, handle);
+    handle.proc = proc;
 
-    // Poll directory every 800ms for real-time speed, byte count, file list & thumbnail
     handle.pollTimer = setInterval(() => {
       const now = Date.now();
       const stats = scanDirectoryStats(task.outputDir);
@@ -442,7 +653,16 @@ export class DownloadManager extends EventEmitter {
       if (task.startedAt) {
         task.elapsedMs = now - task.startedAt;
       }
-      if (task.totalFiles > 0) {
+      if (stats.activePartName) {
+        task.currentFileName = stats.activePartName;
+        const expected = probed.fileSizes?.[stats.activePartName] || 0;
+        if (expected > 0 && stats.activePartBytes !== undefined) {
+          task.progress = Math.min(99, Math.round((stats.activePartBytes / expected) * 100));
+        } else {
+          // Smoothly pulse progress when host omits Content-Length
+          task.progress = Math.min(95, Math.max(8, (task.progress + 7) % 95));
+        }
+      } else if (task.totalFiles > 0) {
         task.progress = Math.min(99, Math.round((task.completedFiles / task.totalFiles) * 100));
       }
 
@@ -457,13 +677,10 @@ export class DownloadManager extends EventEmitter {
         if (task.status === 'parsing') task.status = 'downloading';
         this.appendLog(task, isErr ? `[stderr] ${line}` : line);
 
-        // Extract cleaner title from first downloaded filename if still default
+        // Track currently downloading filename separately without overwriting album title
         const trimmed = line.replace(/^#\s*/, '').trim();
         if (trimmed && !isErr && (trimmed.includes(path.sep) || trimmed.includes('/'))) {
-          const base = path.basename(trimmed);
-          if (base && task.fileNames.length === 0) {
-            task.title = base;
-          }
+          task.currentFileName = path.basename(trimmed);
         }
       }
       this.emit('tasks-updated', this.store.getTasks());
@@ -489,8 +706,13 @@ export class DownloadManager extends EventEmitter {
       task.totalFiles = Math.max(task.totalFiles, stats.files.length);
       if (stats.firstImage) task.thumbnailPath = stats.firstImage;
 
-      if (code === 0) {
+      if (code === 0 && stats.files.length > 0) {
         await this.completeTaskWithPostProcess(task, config);
+      } else if (code === 0 && stats.files.length === 0) {
+        this.failTask(
+          task,
+          '未解析到可下载文件（可能链接已失效、需要密码/Cookies，或站点暂未适配，请点「信息」查看日志）'
+        );
       } else {
         this.failTask(task, `gallery-dl 退出码 ${code}（请点「信息」查看详细日志）`);
       }
@@ -527,7 +749,7 @@ export class DownloadManager extends EventEmitter {
     }
 
     const proxy = buildProxyUrl(config);
-    if (proxy) args.push('--proxy', proxy);
+    if (proxy !== null) args.push('--proxy', proxy);
 
     if (this.store.hasCookies()) {
       args.push('--cookies', this.store.paths.cookiesPath);
@@ -566,7 +788,7 @@ export class DownloadManager extends EventEmitter {
     task.commandPreview = `"${resolved.path}" ${args.join(' ')}`;
     this.appendLog(task, `启动命令: ${task.commandPreview}`);
 
-    const proc = spawn(resolved.path, args, { windowsHide: true });
+    const proc = spawn(resolved.path, args, { env: buildChildEnv(config), windowsHide: true });
     const handle: ActiveProcess = {
       proc,
       lastBytes: 0,
@@ -596,7 +818,10 @@ export class DownloadManager extends EventEmitter {
         } else {
           task.totalFiles = 1;
         }
-        if (title && title !== 'NA') task.title = title;
+        if (title && title !== 'NA') {
+          task.albumName = title;
+          task.title = formatTaskDisplayTitle(task.siteName, title, task.linkCode);
+        }
         if (task.startedAt) task.elapsedMs = Date.now() - task.startedAt;
         this.emit('tasks-updated', this.store.getTasks());
         return;
@@ -629,8 +854,10 @@ export class DownloadManager extends EventEmitter {
       task.totalFiles = Math.max(1, stats.files.length);
       if (stats.firstImage) task.thumbnailPath = stats.firstImage;
 
-      if (code === 0) {
+      if (code === 0 && stats.files.length > 0) {
         await this.completeTaskWithPostProcess(task, config);
+      } else if (code === 0) {
+        this.failTask(task, 'yt-dlp 未下载到任何文件（请点「信息」查看日志）');
       } else {
         this.failTask(task, `yt-dlp 退出码 ${code}（请点「信息」查看详细日志）`);
       }
@@ -647,9 +874,12 @@ export class DownloadManager extends EventEmitter {
     this.active.set(task.id, handle);
 
     const parsed = new URL(task.url);
-    const filename = sanitizeFolderName(decodeURIComponent(path.basename(parsed.pathname) || 'download.bin'));
+    const filename = sanitizeFolderName(
+      decodeURIComponent(path.basename(parsed.pathname) || 'download.bin')
+    );
     const destPath = path.join(task.outputDir, filename);
-    task.title = filename;
+    task.albumName = filename;
+    task.title = formatTaskDisplayTitle(task.siteName, filename, '');
     task.totalFiles = 1;
     task.status = 'downloading';
     this.appendLog(task, `开始直连 HTTP 下载 -> ${destPath}`);
@@ -756,6 +986,7 @@ export class DownloadManager extends EventEmitter {
     task.status = 'completed';
     task.progress = 100;
     task.speedBytesPerSec = 0;
+    task.currentFileName = undefined;
     task.finishedAt = Date.now();
     if (task.startedAt) task.elapsedMs = task.finishedAt - task.startedAt;
     this.appendLog(task, `任务完成！共 ${task.completedFiles} 个文件`);
@@ -775,6 +1006,7 @@ export class DownloadManager extends EventEmitter {
   private failTask(task: TaskItem, reason: string): void {
     task.status = 'error';
     task.speedBytesPerSec = 0;
+    task.currentFileName = undefined;
     task.errorMessage = reason;
     this.appendLog(task, `[错误] ${reason}`);
     this.scheduleSave();

@@ -71,6 +71,7 @@ export function createDefaultConfig(defaultDownloadsDir: string): AppConfig {
     network: {
       maxConcurrentTasks: 4,
       maxThreadsPerTask: 4,
+      proxyMode: 'system',
       proxyEnabled: false,
       proxyProtocol: 'http',
       proxyHost: '127.0.0.1',
@@ -126,6 +127,14 @@ export function createDefaultConfig(defaultDownloadsDir: string): AppConfig {
           enabled: true
         },
         {
+          id: 'route-filester',
+          name: 'Filester 网盘',
+          domainPattern: 'filester.',
+          engine: 'gallery-dl',
+          extraArgs: '-o extractor.filester.domain=filester.me',
+          enabled: true
+        },
+        {
           id: 'route-cyberdrop',
           name: 'Cyberdrop / Pixeldrain',
           domainPattern: 'cyberdrop.,cyberfile.me,pixeldrain.com,erome.com,buzzheavier.com',
@@ -137,7 +146,7 @@ export function createDefaultConfig(defaultDownloadsDir: string): AppConfig {
     },
     advanced: {
       minimizeToTray: false,
-      closeToTray: false,
+      closeToTray: true,
       showTrayMinimizeNotice: true,
       notifyTaskDone: false,
       notifyAllDone: true,

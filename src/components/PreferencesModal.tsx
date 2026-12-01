@@ -367,15 +367,24 @@ export const PreferencesModal: React.FC<Props> = ({
                 {matchesSearch('代理 proxy 端口 主机 7897') && (
                   <div className="pref-group">
                     <div className="pref-row">
-                      <span className="pref-group-title">代理</span>
-                      <button
-                        className={`switch ${config.network.proxyEnabled ? 'on' : ''}`}
-                        onClick={() =>
-                          updateSection('network', { proxyEnabled: !config.network.proxyEnabled })
-                        }
-                      />
+                      <span className="pref-group-title">代理模式</span>
+                      <select
+                        className="pref-select"
+                        value={config.network.proxyMode || (config.network.proxyEnabled ? 'custom' : 'system')}
+                        onChange={(e) => {
+                          const mode = e.target.value as 'system' | 'direct' | 'custom';
+                          updateSection('network', {
+                            proxyMode: mode,
+                            proxyEnabled: mode === 'custom'
+                          });
+                        }}
+                      >
+                        <option value="system">跟随系统代理（默认）</option>
+                        <option value="direct">强制直连（不走任何代理）</option>
+                        <option value="custom">自定义代理</option>
+                      </select>
                     </div>
-                    {config.network.proxyEnabled && (
+                    {(config.network.proxyMode === 'custom' || (!config.network.proxyMode && config.network.proxyEnabled)) && (
                       <>
                         <div className="pref-row">
                           <select

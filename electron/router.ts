@@ -1,22 +1,125 @@
 import { AppConfig, EngineType } from './types';
 
-const GALLERY_DL_DOMAINS = [
-  'gofile.io',
-  'bunkr.',
-  'bunkrr.',
-  'cyberdrop.',
-  'pixeldrain.com',
-  'dropbox.com',
-  'imagepond.net',
-  'jpg4.su',
-  'jpg5.su',
-  'buzzheavier.com',
-  'erome.com',
-  'cyberfile.me',
-  'saint2.su',
-  'coomer.',
-  'kemono.',
-  'pixiv.net',
+interface DomainFamilyRule {
+  siteName: string;
+  pattern: RegExp;
+  engine: EngineType;
+  defaultArgs?: string;
+}
+
+// Prefix/family regex rules so TLD rotations (bunkr.ph/.si/.cr/.sk/.black, filester.me/.sh/.si/.gg, etc.)
+// are matched automatically without hardcoding every single suffix.
+const DOMAIN_FAMILIES: DomainFamilyRule[] = [
+  {
+    siteName: 'bunkr',
+    pattern: /(^|\.)(bunkr+|bunkr-albums|balbums)\./i,
+    engine: 'gallery-dl',
+    defaultArgs: '-o domain=bunkr.cr'
+  },
+  {
+    siteName: 'filester',
+    pattern: /(^|\.)filester\./i,
+    engine: 'gallery-dl',
+    defaultArgs: '-o extractor.filester.domain=filester.me'
+  },
+  {
+    siteName: 'gofile',
+    pattern: /(^|\.)gofile\./i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'cyberdrop',
+    pattern: /(^|\.)cyberdrop\./i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'cyberfile',
+    pattern: /(^|\.)cyberfile\./i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'pixeldrain',
+    pattern: /(^|\.)pixeldrain\./i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'buzzheavier',
+    pattern: /(^|\.)buzzheavier\./i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'saint',
+    pattern: /(^|\.)(saint2?|saintt)\./i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'erome',
+    pattern: /(^|\.)erome\./i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'coomer',
+    pattern: /(^|\.)coomer\./i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'kemono',
+    pattern: /(^|\.)kemono\./i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'jpgfish',
+    pattern: /(^|\.)(jpg[0-9]*\.(su|fish|church|pet)|imagepond\.net|imglike\.)/i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'catbox',
+    pattern: /(^|\.)catbox\.moe$/i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'dropbox',
+    pattern: /(^|\.)dropbox\.com$/i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'mediafire',
+    pattern: /(^|\.)mediafire\.com$/i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'sendcm',
+    pattern: /(^|\.)send\.(cm|now)$/i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'pixiv',
+    pattern: /(^|\.)pixiv\.net$/i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'instagram',
+    pattern: /(^|\.)instagram\.com$/i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'twitter',
+    pattern: /(^|\.)(twitter\.com|x\.com)$/i,
+    engine: 'gallery-dl'
+  },
+  {
+    siteName: 'youtube',
+    pattern: /(^|\.)(youtube\.com|youtu\.be)$/i,
+    engine: 'yt-dlp'
+  },
+  {
+    siteName: 'doodstream',
+    pattern: /(^|\.)(doodstream|dood|d000d|ds2play|vidply)\./i,
+    engine: 'yt-dlp'
+  }
+];
+
+const GALLERY_DL_EXTRA_DOMAINS = [
   'imgur.com',
   'danbooru.donmai.us',
   'gelbooru.com',
@@ -29,29 +132,20 @@ const GALLERY_DL_DOMAINS = [
   'tumblr.com',
   'weibo.com',
   'weibo.cn',
-  'instagram.com',
-  'twitter.com',
-  'x.com',
   'reddit.com',
   '4chan.org',
   '4plebs.org',
-  'catbox.moe',
   'imgbox.com',
   'ibb.co',
   'postimg.cc',
   'pixhost.to'
 ];
 
-const YT_DLP_DOMAINS = [
-  'youtube.com',
-  'youtu.be',
+const YT_DLP_EXTRA_DOMAINS = [
   'bilibili.com',
   'b23.tv',
   'twitch.tv',
   'vimeo.com',
-  'dood.yt',
-  'dood.re',
-  'doodstream.',
   'tiktok.com',
   'douyin.com',
   'soundcloud.com',
@@ -101,6 +195,60 @@ export interface RouteDecision {
   matchedRuleName?: string;
 }
 
+export interface ParsedUrlIdentity {
+  siteName: string;
+  linkCode: string;
+  normalizedKey: string;
+}
+
+export function parseUrlIdentity(rawUrl: string): ParsedUrlIdentity {
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+
+    let siteName = host.split('.')[0] || host;
+    const matchedFamily = DOMAIN_FAMILIES.find((f) => f.pattern.test(host));
+    if (matchedFamily) {
+      siteName = matchedFamily.siteName;
+    }
+
+    const segs = parsed.pathname.split('/').filter(Boolean);
+    let linkCode = '';
+    if (segs.length > 0) {
+      linkCode = decodeURIComponent(segs[segs.length - 1]);
+    } else if (parsed.searchParams.get('v')) {
+      linkCode = parsed.searchParams.get('v') || '';
+    }
+
+    const normalizedKey = linkCode ? `${siteName}:${linkCode}` : trimmed.toLowerCase();
+    return { siteName, linkCode, normalizedKey };
+  } catch {
+    return { siteName: 'web', linkCode: '', normalizedKey: trimmed.toLowerCase() };
+  }
+}
+
+export function formatTaskDisplayTitle(
+  siteName: string,
+  albumName: string,
+  linkCode: string
+): string {
+  const siteTag = siteName ? `[${siteName}]` : '';
+  const cleanAlbum = (albumName || '').trim();
+  const cleanCode = (linkCode || '').trim();
+
+  if (cleanAlbum && cleanCode && !cleanAlbum.includes(cleanCode)) {
+    return `${siteTag} ${cleanAlbum} (${cleanCode})`.trim();
+  }
+  if (cleanAlbum) {
+    return `${siteTag} ${cleanAlbum}`.trim();
+  }
+  if (cleanCode) {
+    return `${siteTag} ${cleanCode}`.trim();
+  }
+  return siteTag || 'download';
+}
+
 export function routeUrl(rawUrl: string, config: AppConfig): RouteDecision {
   const trimmed = rawUrl.trim();
   const lower = trimmed.toLowerCase();
@@ -136,41 +284,41 @@ export function routeUrl(rawUrl: string, config: AppConfig): RouteDecision {
     return { engine: 'yt-dlp', extraArgs: '' };
   }
 
-  // 3. Built-in gallery-dl file hosts & galleries
-  if (GALLERY_DL_DOMAINS.some((d) => host.includes(d))) {
+  // 3. Built-in domain family regex matching (suffix-agnostic for bunkr.*, filester.*, cyberdrop.*, etc.)
+  const matchedFamily = DOMAIN_FAMILIES.find((f) => f.pattern.test(host));
+  if (matchedFamily) {
+    return {
+      engine: matchedFamily.engine,
+      extraArgs: matchedFamily.defaultArgs || '',
+      matchedRuleName: matchedFamily.siteName
+    };
+  }
+
+  // 4. Extra gallery-dl domains
+  if (GALLERY_DL_EXTRA_DOMAINS.some((d) => host.includes(d))) {
     return { engine: 'gallery-dl', extraArgs: '' };
   }
 
-  // 4. Built-in yt-dlp video/audio platforms
-  if (YT_DLP_DOMAINS.some((d) => host.includes(d))) {
+  // 5. Extra yt-dlp domains
+  if (YT_DLP_EXTRA_DOMAINS.some((d) => host.includes(d))) {
     return { engine: 'yt-dlp', extraArgs: '' };
   }
 
-  // 5. Direct file URL -> built-in HTTP downloader
+  // 6. Direct file URL -> built-in HTTP downloader
   if (DIRECT_FILE_EXTS.some((ext) => pathname.endsWith(ext))) {
     return { engine: 'http', extraArgs: '' };
   }
 
-  // 6. Default fallback to gallery-dl (broadest support for file hosts & folders)
+  // 7. Default fallback to gallery-dl
   return { engine: 'gallery-dl', extraArgs: '' };
 }
 
-export function extractInitialTitle(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl.trim());
-    const segs = parsed.pathname.split('/').filter(Boolean);
-    const tail = segs.slice(-2).join('_') || parsed.hostname;
-    const shortHost = parsed.hostname.replace(/^www\./, '');
-    return `${shortHost} — ${decodeURIComponent(tail)}`.slice(0, 120);
-  } catch {
-    return rawUrl.trim().slice(0, 120);
-  }
-}
-
 export function sanitizeFolderName(name: string): string {
-  return name
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 100) || 'download';
+  return (
+    name
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120) || 'download'
+  );
 }

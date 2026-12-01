@@ -645,10 +645,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.01 — 原生调度 gallery-dl / yt-dlp / HTTP');
+                showToastMsg('OmniDL v0.02 — 原生调度 gallery-dl / yt-dlp / HTTP');
               }}
             >
-              <span>关于 OmniDL v0.01</span>
+              <span>关于 OmniDL v0.02</span>
             </button>
           </div>
         )}
@@ -667,7 +667,22 @@ export default function App() {
         </button>
 
         <div className="url-input-wrap">
-          <Link2 size={16} color="var(--text-muted)" />
+          <button
+            className="icon-btn"
+            style={{ width: 26, height: 26 }}
+            title="点击直接粘贴剪贴板内容"
+            onClick={async () => {
+              const text = (await window.omnidl.readClipboard()).trim();
+              if (text) {
+                setUrlInput(text);
+                showToastMsg('已粘贴剪贴板内容');
+              } else {
+                showToastMsg('剪贴板为空');
+              }
+            }}
+          >
+            <Link2 size={16} />
+          </button>
           <input
             className="url-input"
             placeholder="请输入网址（支持 Gofile / Bunkr / YouTube 等，回车立即下载）"
