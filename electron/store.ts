@@ -17,9 +17,13 @@ export interface AppPaths {
 
 export function resolveAppPaths(): AppPaths {
   const isPackaged = app.isPackaged;
-  const exeDir = isPackaged
+  const rawExeDir = isPackaged
     ? path.dirname(process.env.PORTABLE_EXECUTABLE_FILE || app.getPath('exe'))
     : process.cwd();
+  const exeDir =
+    isPackaged && path.basename(rawExeDir).toLowerCase() === 'app'
+      ? path.dirname(rawExeDir)
+      : rawExeDir;
 
   // Prefer portable layout right next to OmniDL.exe when writable
   let baseDir = exeDir;
@@ -131,7 +135,7 @@ export function createDefaultConfig(defaultDownloadsDir: string): AppConfig {
           name: 'Filester 网盘',
           domainPattern: 'filester.',
           engine: 'gallery-dl',
-          extraArgs: '-o extractor.filester.domain=filester.me',
+          extraArgs: '',
           enabled: true
         },
         {
@@ -262,9 +266,17 @@ export class StoreManager {
   }
 
   private writeJsonAtomic(filePath: string, data: unknown): void {
-    const tmp = `${filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
-    fs.renameSync(tmp, filePath);
+    try {
+      const dir = path.dirname(filePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const tmp = `${filePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
+      fs.renameSync(tmp, filePath);
+    } catch {
+      // Ignore write failures during shutdown if target directory was removed or unmounted
+    }
   }
 
   public getConfig(): AppConfig {

@@ -457,7 +457,21 @@ function registerIpc(): void {
   });
 }
 
+// Enforce global single instance regardless of which directory OmniDL is launched from
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+}
+
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
   store = new StoreManager();
   engines = new EngineManager(store.paths);
   downloader = new DownloadManager(store, engines);
@@ -504,6 +518,8 @@ app.on('before-quit', () => {
   if (apiServer) apiServer.close();
   globalShortcut.unregisterAll();
   downloader?.shutdown();
+  tray?.destroy();
+  tray = null;
 });
 
 app.on('window-all-closed', () => {

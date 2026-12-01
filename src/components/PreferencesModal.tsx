@@ -384,6 +384,21 @@ export const PreferencesModal: React.FC<Props> = ({
                         <option value="custom">自定义代理</option>
                       </select>
                     </div>
+                    {config.network.proxyMode === 'direct' && (
+                      <div className="pref-row" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        <span>若 Clash 开启了 TUN 虚拟网卡模式，需关闭 TUN 或在 Clash 规则添加直连。</span>
+                        <button
+                          className="btn"
+                          onClick={() =>
+                            window.omnidl.copyText(
+                              '- PROCESS-NAME,gallery-dl.exe,DIRECT\n- PROCESS-NAME,yt-dlp.exe,DIRECT'
+                            )
+                          }
+                        >
+                          复制 Clash 直连规则
+                        </button>
+                      </div>
+                    )}
                     {(config.network.proxyMode === 'custom' || (!config.network.proxyMode && config.network.proxyEnabled)) && (
                       <>
                         <div className="pref-row">

@@ -6,6 +6,7 @@ import http from 'http';
 import https from 'https';
 import path from 'path';
 import { EngineManager } from './engines';
+import { probeBunkrAlbumHtml, runNativeFilesterFallback } from './filester';
 import {
   formatTaskDisplayTitle,
   parseUrlIdentity,
@@ -494,13 +495,13 @@ export class DownloadManager extends EventEmitter {
     url: string
   ): Promise<GalleryProbeMeta> {
     return new Promise((resolve) => {
-      const probeArgs = ['-j', ...baseArgs, url];
+      const probeArgs = ['-j', '--range', '1', ...baseArgs, url];
       execFile(
         binPath,
         probeArgs,
         {
-          timeout: 30000,
-          maxBuffer: 16 * 1024 * 1024,
+          timeout: 12000,
+          maxBuffer: 8 * 1024 * 1024,
           windowsHide: true,
           env: buildChildEnv(this.store.getConfig())
         },
@@ -534,7 +535,7 @@ export class DownloadManager extends EventEmitter {
 
     const commonArgs: string[] = [];
     const proxy = buildProxyUrl(config);
-    if (proxy !== null) commonArgs.push('--proxy', proxy);
+    if (proxy) commonArgs.push('--proxy', proxy);
     if (this.store.hasCookies()) {
       commonArgs.push('--cookies', this.store.paths.cookiesPath);
     }
@@ -544,11 +545,14 @@ export class DownloadManager extends EventEmitter {
 
     // 1. Pre-flight metadata probe to resolve real album/creator name, code & total file count
     this.appendLog(task, '正在探测网盘合集名称与文件数量...');
-    const probed = await this.probeGalleryMetadata(
-      resolved.path,
-      [...commonArgs, ...extraCliArgs],
-      task.url
-    );
+    const [probed, bunkrHtml] = await Promise.all([
+      this.probeGalleryMetadata(resolved.path, [...commonArgs, ...extraCliArgs], task.url),
+      task.siteName === 'bunkr' ? probeBunkrAlbumHtml(task.url) : Promise.resolve({})
+    ]);
+    if (bunkrHtml.albumName && !probed.albumName) probed.albumName = bunkrHtml.albumName;
+    if (bunkrHtml.totalFiles && bunkrHtml.totalFiles > (probed.totalFiles || 0)) {
+      probed.totalFiles = bunkrHtml.totalFiles;
+    }
 
     if (handle.pausedByUser) return;
 
@@ -709,6 +713,52 @@ export class DownloadManager extends EventEmitter {
       if (code === 0 && stats.files.length > 0) {
         await this.completeTaskWithPostProcess(task, config);
       } else if (code === 0 && stats.files.length === 0) {
+        if (task.siteName === 'filester') {
+          this.appendLog(task, 'gallery-dl 未返回文件，自动切换至内置 Filester 原生下载器...');
+          const abortCtrl = new AbortController();
+          this.active.set(task.id, { abortController: abortCtrl, lastBytes: 0, lastTick: Date.now() });
+          try {
+            const count = await runNativeFilesterFallback(
+              task.url,
+              task.outputDir,
+              {
+                log: (msg) => {
+                  this.appendLog(task, msg);
+                  this.emit('tasks-updated', this.store.getTasks());
+                },
+                onTotals: (tot, alb) => {
+                  task.totalFiles = tot;
+                  if (alb && !task.albumName) {
+                    task.albumName = alb;
+                    task.title = formatTaskDisplayTitle(task.siteName, alb, task.linkCode);
+                  }
+                  this.emit('tasks-updated', this.store.getTasks());
+                },
+                onFileProgress: (fname, dl, tot, comp) => {
+                  task.status = 'downloading';
+                  task.currentFileName = fname;
+                  task.completedFiles = comp;
+                  if (tot > 0) task.progress = Math.min(99, Math.round((dl / tot) * 100));
+                  this.emit('tasks-updated', this.store.getTasks());
+                }
+              },
+              abortCtrl.signal
+            );
+            this.cleanupActive(task.id);
+            const after = scanDirectoryStats(task.outputDir);
+            task.downloadedBytes = after.totalBytes;
+            task.fileNames = after.files;
+            task.completedFiles = after.files.length;
+            if (after.firstImage) task.thumbnailPath = after.firstImage;
+            if (count > 0 && after.files.length > 0) {
+              await this.completeTaskWithPostProcess(task, config);
+              return;
+            }
+          } catch (fbErr: any) {
+            this.cleanupActive(task.id);
+            this.appendLog(task, `[Filester 原生回退异常] ${fbErr?.message || fbErr}`);
+          }
+        }
         this.failTask(
           task,
           '未解析到可下载文件（可能链接已失效、需要密码/Cookies，或站点暂未适配，请点「信息」查看日志）'

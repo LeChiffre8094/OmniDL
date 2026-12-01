@@ -131,7 +131,7 @@ export const TaskCard: React.FC<Props> = ({
                   .join('\n')
               }
             >
-              {task.albumName || task.title}
+              {task.albumName || task.linkCode || task.title}
             </span>
             {task.linkCode && <span className="code-pill">{task.linkCode}</span>}
             {task.group && <span className="engine-pill">{task.group}</span>}

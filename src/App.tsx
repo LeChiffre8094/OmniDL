@@ -262,8 +262,7 @@ export default function App() {
         showToastMsg('任务列表已保存');
       } else if (e.ctrlKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
-        setShowSearch(true);
-        setTimeout(() => searchInputRef.current?.focus(), 40);
+        searchInputRef.current?.focus();
       } else if (e.ctrlKey && e.key.toLowerCase() === 'h') {
         e.preventDefault();
         window.omnidl.minimizeToTray();
@@ -370,25 +369,27 @@ export default function App() {
           </button>
         </div>
 
-        <div className="menubar-right">
-          <button
-            className="icon-btn"
-            title="立即保存任务列表 (Ctrl+S)"
-            onClick={async () => {
-              await window.omnidl.saveTasksNow();
-              showToastMsg('已保存任务列表');
-            }}
-          >
-            <Save size={16} />
-          </button>
-          <button
-            className="icon-btn"
-            title="首选项 (F5)"
-            onClick={() => setShowPrefs(true)}
-          >
-            <Settings size={16} />
-          </button>
+        <div className="menubar-search">
+          <Search size={14} color="var(--text-muted)" />
+          <input
+            ref={searchInputRef}
+            className="menubar-search-input"
+            placeholder="搜索合集、网盘、识别码或链接 (Ctrl+F)..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          {searchQuery && (
+            <button
+              className="icon-btn"
+              style={{ width: 20, height: 20 }}
+              onClick={() => setSearchQuery('')}
+              title="清空搜索"
+            >
+              <X size={13} />
+            </button>
+          )}
         </div>
+        <div className="menubar-spacer" />
 
         {/* Dropdown: 任务 */}
         {openMenu === 'task' && (
@@ -460,9 +461,8 @@ export default function App() {
             <button
               className="menu-item"
               onClick={() => {
-                setShowSearch(true);
                 setOpenMenu('');
-                setTimeout(() => searchInputRef.current?.focus(), 40);
+                searchInputRef.current?.focus();
               }}
             >
               <span className="menu-item-left"><Search size={14} /> 搜索...</span>
@@ -645,10 +645,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.02 — 原生调度 gallery-dl / yt-dlp / HTTP');
+                showToastMsg('OmniDL v0.03 — 原生调度 gallery-dl / yt-dlp / HTTP');
               }}
             >
-              <span>关于 OmniDL v0.02</span>
+              <span>关于 OmniDL v0.03</span>
             </button>
           </div>
         )}
@@ -717,17 +717,8 @@ export default function App() {
       </div>
 
       {/* Optional Filter / Group / Search Bar */}
-      {(showSearch || groups.length > 0) && (
+      {groups.length > 0 && (
         <div className="filterbar">
-          {showSearch && (
-            <input
-              ref={searchInputRef}
-              className="search-input"
-              placeholder="搜索标题、网址、注释或引擎..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-          )}
           <button
             className={`filter-chip ${activeGroup === '' ? 'active' : ''}`}
             onClick={() => setActiveGroup('')}
@@ -814,8 +805,7 @@ export default function App() {
             className="icon-btn"
             title="搜索过滤 (Ctrl+F)"
             onClick={() => {
-              setShowSearch((v) => !v);
-              setTimeout(() => searchInputRef.current?.focus(), 40);
+              searchInputRef.current?.focus();
             }}
           >
             <Search size={15} />

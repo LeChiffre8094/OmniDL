@@ -19,8 +19,7 @@ const DOMAIN_FAMILIES: DomainFamilyRule[] = [
   {
     siteName: 'filester',
     pattern: /(^|\.)filester\./i,
-    engine: 'gallery-dl',
-    defaultArgs: '-o extractor.filester.domain=filester.me'
+    engine: 'gallery-dl'
   },
   {
     siteName: 'gofile',

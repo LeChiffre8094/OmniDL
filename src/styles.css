@@ -989,3 +989,38 @@ body,
   border: 1px solid var(--border);
   flex-shrink: 0;
 }
+
+.menubar-search {
+  flex: 1;
+  max-width: 360px;
+  height: 26px;
+  margin: 0 16px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.menubar-search:focus-within {
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+}
+
+.menubar-search-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  min-width: 0;
+}
+
+.menubar-spacer {
+  width: 40px;
+  flex-shrink: 0;
+}
