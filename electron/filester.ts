@@ -157,6 +157,36 @@ export async function probeGenericAlbumHtml(
   }
 }
 
+
+export async function probePixeldrainList(
+  rawUrl: string
+): Promise<{ albumName?: string; totalFiles?: number; fileSizes?: Record<string, number> }> {
+  try {
+    const m = rawUrl.match(/pixeldrain\.com\/l\/([a-zA-Z0-9_-]+)/i);
+    if (!m) return {};
+    const listId = m[1];
+    const res = await fetchWithTimeout(
+      `https://pixeldrain.com/api/list/${listId}`,
+      { method: 'GET', headers: { Accept: 'application/json', Referer: 'https://pixeldrain.com/' } },
+      10000
+    );
+    if (!res.ok) return {};
+    const data: any = await res.json();
+    const albumName = typeof data?.title === 'string' && data.title.trim() ? data.title.trim() : undefined;
+    const filesArr = Array.isArray(data?.files) ? data.files : [];
+    const totalFiles = Number(data?.file_count || filesArr.length || 0) || undefined;
+    const fileSizes: Record<string, number> = {};
+    for (const item of filesArr) {
+      if (item && typeof item.name === 'string' && Number(item.size) > 0) {
+        fileSizes[item.name] = Number(item.size);
+      }
+    }
+    return { albumName, totalFiles, fileSizes };
+  } catch {
+    return {};
+  }
+}
+
 export async function probeBunkrAlbumHtml(
   rawUrl: string
 ): Promise<{ albumName?: string; totalFiles?: number }> {

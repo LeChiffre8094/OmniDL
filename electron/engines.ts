@@ -11,9 +11,9 @@ function exeName(base: string): string {
   return IS_WIN ? `${base}.exe` : base;
 }
 
-function probeVersion(binPath: string, flag: string): Promise<string> {
+function probeVersion(binPath: string, args: string[]): Promise<string> {
   return new Promise((resolve) => {
-    execFile(binPath, [flag], { timeout: 6000, windowsHide: true }, (err, stdout, stderr) => {
+    execFile(binPath, args, { timeout: 8000, windowsHide: true }, (err, stdout, stderr) => {
       if (err) {
         resolve('');
         return;
@@ -44,10 +44,18 @@ export class EngineManager {
     this.paths = paths;
   }
 
+  public resolveEmbeddedPython(): string | null {
+    const candidates = [
+      path.join(this.paths.binDir, 'python', exeName('python')),
+      path.join(process.cwd(), 'bin', 'python', exeName('python'))
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || null;
+  }
+
   public resolveBinary(
     name: 'gallery-dl' | 'yt-dlp' | 'ffmpeg',
     config: AppConfig
-  ): { path: string; source: EngineStatus['source'] } {
+  ): { path: string; source: EngineStatus['source']; viaPython?: boolean } {
     const customPath =
       name === 'gallery-dl'
         ? config.engines.galleryDlPath
@@ -59,15 +67,21 @@ export class EngineManager {
       return { path: customPath, source: 'custom' };
     }
 
+    // Prefer unpacked embedded Python + pre-warmed resident worker for gallery-dl & yt-dlp!
+    if (name === 'gallery-dl' || name === 'yt-dlp') {
+      const pyExe = this.resolveEmbeddedPython();
+      if (pyExe) {
+        return { path: pyExe, source: 'portable', viaPython: true };
+      }
+    }
+
     const filename = exeName(name);
 
-    // 1. Portable bin/ right next to OmniDL.exe
     const portableCandidate = path.join(this.paths.binDir, filename);
     if (fs.existsSync(portableCandidate)) {
       return { path: portableCandidate, source: 'portable' };
     }
 
-    // 2. Bundled extraResources/bin inside packaged Electron app
     if (app.isPackaged && process.resourcesPath) {
       const bundledCandidate = path.join(process.resourcesPath, 'bin', filename);
       if (fs.existsSync(bundledCandidate)) {
@@ -75,13 +89,11 @@ export class EngineManager {
       }
     }
 
-    // 3. Dev workspace bin/
     const devCandidate = path.join(process.cwd(), 'bin', filename);
     if (fs.existsSync(devCandidate)) {
       return { path: devCandidate, source: 'portable' };
     }
 
-    // 4. System PATH fallback
     const systemCandidate = findInPath(name);
     if (systemCandidate) {
       return { path: systemCandidate, source: 'system' };
@@ -104,8 +116,15 @@ export class EngineManager {
             version: '未检测到（请运行 fetch-engines.ps1 或指定路径）'
           };
         }
-        const flag = name === 'ffmpeg' ? '-version' : '--version';
-        const version = await probeVersion(resolved.path, flag);
+        let version = '';
+        if (resolved.viaPython) {
+          const mod = name === 'gallery-dl' ? 'gallery_dl' : 'yt_dlp';
+          version = await probeVersion(resolved.path, ['-m', mod, '--version']);
+          version = version ? `${version} (常驻预热)` : '常驻预热已就绪';
+        } else {
+          const flag = name === 'ffmpeg' ? '-version' : '--version';
+          version = await probeVersion(resolved.path, [flag]);
+        }
         return {
           name,
           available: true,

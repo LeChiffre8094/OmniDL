@@ -18,6 +18,7 @@ import https from 'https';
 import path from 'path';
 import { DownloadManager } from './downloader';
 import { EngineManager } from './engines';
+import { WarmWorkerPool } from './workerPool';
 import { StoreManager } from './store';
 import { AppConfig, SystemMetrics } from './types';
 
@@ -25,6 +26,7 @@ let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let store: StoreManager;
 let engines: EngineManager;
+let workerPool: WarmWorkerPool;
 let downloader: DownloadManager;
 let clipboardTimer: NodeJS.Timeout | null = null;
 let metricsTimer: NodeJS.Timeout | null = null;
@@ -474,7 +476,9 @@ app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return;
   store = new StoreManager();
   engines = new EngineManager(store.paths);
-  downloader = new DownloadManager(store, engines);
+  workerPool = new WarmWorkerPool(store.paths);
+  workerPool.warmup();
+  downloader = new DownloadManager(store, engines, workerPool);
 
   downloader.on('tasks-updated', (tasks) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -518,6 +522,7 @@ app.on('before-quit', () => {
   if (apiServer) apiServer.close();
   globalShortcut.unregisterAll();
   downloader?.shutdown();
+  workerPool?.shutdownAll();
   tray?.destroy();
   tray = null;
 });

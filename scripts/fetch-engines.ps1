@@ -1,57 +1,51 @@
 $ErrorActionPreference = "Stop"
-$BinDir = Join-Path (Split-Path $PSScriptRoot -Parent) "bin"
+$RootDir = Split-Path $PSScriptRoot -Parent
+$BinDir = Join-Path $RootDir "bin"
+$PyDir = Join-Path $BinDir "python"
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
-$Headers = @{ "User-Agent" = "OmniDL-Builder/0.01" }
+$Headers = @{ "User-Agent" = "OmniDL-Builder/0.06" }
 
-Write-Host "==> 正在下载最新官方 Windows 引擎到 $BinDir ..." -ForegroundColor Green
+Write-Host "==> 正在构建 OmniDL 免解压便携 Python 引擎环境到 $BinDir ..." -ForegroundColor Green
 
-# 1. gallery-dl.exe (official builds moved to gdl-org/builds & Codeberg)
-$galleryDlPath = Join-Path $BinDir "gallery-dl.exe"
-Write-Host "[1/3] 下载 gallery-dl.exe ..."
-$gdlDownloaded = $false
+# 1. Embedded Python 3.12 (unpacked -> zero PyInstaller temp extraction!)
+$PyExe = Join-Path $PyDir "python.exe"
+if (-not (Test-Path $PyExe)) {
+    Write-Host "[1/4] 下载 Windows 嵌入式 Python 3.12.7 ..."
+    $pyZip = Join-Path $env:TEMP "omnidl-python-embed.zip"
+    Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.12.7/python-3.12.7-embed-amd64.zip" -OutFile $pyZip -Headers $Headers -UseBasicParsing
+    New-Item -ItemType Directory -Force -Path $PyDir | Out-Null
+    Expand-Archive -Path $pyZip -DestinationPath $PyDir -Force
+    Remove-Item -Force $pyZip -ErrorAction SilentlyContinue
 
-$gdlUrls = @(
-    "https://github.com/gdl-org/builds/releases/latest/download/gallery-dl_windows.exe"
-)
-
-# Also query Codeberg latest release API as automatic fallback
-try {
-    $cbRelease = Invoke-RestMethod -Uri "https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases/latest" -Headers $Headers -UseBasicParsing
-    $cbAsset = $cbRelease.assets | Where-Object { $_.name -match "gallery-dl.*\.exe$" } | Select-Object -First 1
-    if ($cbAsset -and $cbAsset.browser_download_url) {
-        $gdlUrls += $cbAsset.browser_download_url
+    # Enable site-packages in python312._pth
+    $pthFile = Get-ChildItem -Path $PyDir -Filter "python*._pth" | Select-Object -First 1
+    if ($pthFile) {
+        $pthContent = Get-Content $pthFile.FullName -Raw
+        $pthContent = $pthContent -replace "#import site", "import site"
+        Set-Content -Path $pthFile.FullName -Value $pthContent -Encoding ASCII
     }
-} catch {
-    Write-Host "  (Codeberg API 查询跳过: $($_.Exception.Message))" -ForegroundColor DarkGray
+
+    Write-Host "[2/4] 初始化 pip ..."
+    $getPip = Join-Path $env:TEMP "omnidl-get-pip.py"
+    Invoke-WebRequest -Uri "https://bootstrap.pypa.io/get-pip.py" -OutFile $getPip -Headers $Headers -UseBasicParsing
+    & $PyExe $getPip --no-warn-script-location
+    Remove-Item -Force $getPip -ErrorAction SilentlyContinue
+} else {
+    Write-Host "[1/4] 嵌入式 Python 已存在，跳过下载。"
 }
 
-foreach ($url in $gdlUrls) {
-    try {
-        Write-Host "  尝试: $url"
-        Invoke-WebRequest -Uri $url -OutFile $galleryDlPath -Headers $Headers -UseBasicParsing
-        if ((Test-Path $galleryDlPath) -and ((Get-Item $galleryDlPath).Length -gt 1000000)) {
-            $gdlDownloaded = $true
-            break
-        }
-    } catch {
-        Write-Host "  下载失败，尝试备用源: $($_.Exception.Message)" -ForegroundColor Yellow
-    }
-}
+# 2. Install unpacked gallery-dl & yt-dlp directly into embedded Python
+Write-Host "[3/4] 安装最新版解压态 gallery-dl 与 yt-dlp ..."
+& $PyExe -m pip install --no-cache-dir --no-warn-script-location -U gallery-dl yt-dlp
 
-if (-not $gdlDownloaded) {
-    throw "无法下载 gallery-dl.exe，请检查网络或下载地址。"
-}
-
-# 2. yt-dlp.exe (official latest release)
-$ytDlpPath = Join-Path $BinDir "yt-dlp.exe"
-Write-Host "[2/3] 下载 yt-dlp.exe ..."
-Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile $ytDlpPath -Headers $Headers -UseBasicParsing
+# Copy resident warm worker script into bin/
+Copy-Item (Join-Path $PSScriptRoot "omnidl_worker.py") -Destination (Join-Path $BinDir "omnidl_worker.py") -Force
 
 # 3. ffmpeg.exe (gyan.dev essentials zip -> extract ffmpeg.exe)
 $ffmpegPath = Join-Path $BinDir "ffmpeg.exe"
 if (-not (Test-Path $ffmpegPath)) {
-    Write-Host "[3/3] 下载并解压 ffmpeg.exe ..."
+    Write-Host "[4/4] 下载并解压 ffmpeg.exe ..."
     $tmpZip = Join-Path $env:TEMP "omnidl-ffmpeg.zip"
     $tmpExtract = Join-Path $env:TEMP "omnidl-ffmpeg-extract"
     Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $tmpZip -Headers $Headers -UseBasicParsing
@@ -64,8 +58,8 @@ if (-not (Test-Path $ffmpegPath)) {
     Remove-Item -Force $tmpZip -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmpExtract -ErrorAction SilentlyContinue
 } else {
-    Write-Host "[3/3] ffmpeg.exe 已存在，跳过下载。"
+    Write-Host "[4/4] ffmpeg.exe 已存在，跳过下载。"
 }
 
-Write-Host "==> 全部外部引擎已就绪：" -ForegroundColor Cyan
-Get-ChildItem $BinDir | Format-Table Name, Length, LastWriteTime
+Write-Host "==> 便携免解压引擎已全部就绪：" -ForegroundColor Cyan
+& $PyExe -c "import gallery_dl, yt_dlp; print('gallery-dl:', gallery_dl.__version__, '| yt-dlp:', yt_dlp.version.__version__)"

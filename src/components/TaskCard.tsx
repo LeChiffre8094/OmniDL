@@ -185,7 +185,9 @@ export const TaskCard: React.FC<Props> = ({
           <span className="task-speed">
             {task.status === 'error'
               ? task.errorMessage?.slice(0, 36) || '下载失败'
-              : formatSpeed(task.speedBytesPerSec)}
+              : isRunning
+              ? formatSpeed(task.speedBytesPerSec)
+              : ''}
           </span>
         </div>
       </div>
