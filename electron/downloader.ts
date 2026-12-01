@@ -6,7 +6,7 @@ import http from 'http';
 import https from 'https';
 import path from 'path';
 import { EngineManager } from './engines';
-import { discoverFilesterSubfolders, FilesterDiscoveryResult, probeBunkrAlbumHtml, runNativeFilesterFallback } from './filester';
+import { discoverFilesterSubfolders, FilesterDiscoveryResult, probeBunkrAlbumHtml, probeGenericAlbumHtml, runNativeFilesterFallback } from './filester';
 import {
   formatTaskDisplayTitle,
   parseUrlIdentity,
@@ -63,7 +63,8 @@ function buildChildEnv(config: AppConfig): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PYTHONUNBUFFERED: '1',
-    PYTHONIOENCODING: 'utf-8'
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONUTF8: '1'
   };
   const mode = config.network.proxyMode || (config.network.proxyEnabled ? 'custom' : 'system');
   if (mode === 'direct') {
@@ -76,6 +77,30 @@ function buildChildEnv(config: AppConfig): NodeJS.ProcessEnv {
     env.NO_PROXY = '*';
   }
   return env;
+}
+
+
+function parseSizeToBytes(numStr: string, unitStr: string): number {
+  const val = parseFloat(numStr);
+  if (Number.isNaN(val)) return 0;
+  const u = unitStr.toUpperCase();
+  if (u.startsWith('G')) return val * 1024 * 1024 * 1024;
+  if (u.startsWith('M')) return val * 1024 * 1024;
+  if (u.startsWith('K')) return val * 1024;
+  return val;
+}
+
+function parseGalleryProgressLine(line: string): { pct?: number; speedBytes?: number } | null {
+  const m = line.match(
+    /(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|KiB|MiB|GiB)\s*\/\s*(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|KiB|MiB|GiB)(?:[^\d]*(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|KiB|MiB|GiB)\/s)?/i
+  );
+  if (!m) return null;
+  const cur = parseSizeToBytes(m[1], m[2]);
+  const tot = parseSizeToBytes(m[3], m[4]);
+  const out: { pct?: number; speedBytes?: number } = {};
+  if (tot > 0) out.pct = Math.min(99, Math.max(1, Math.round((cur / tot) * 100)));
+  if (m[5] && m[6]) out.speedBytes = Math.round(parseSizeToBytes(m[5], m[6]));
+  return out;
 }
 
 function scanDirectoryStats(dir: string): {
@@ -111,7 +136,7 @@ function scanDirectoryStats(dir: string): {
           if (entry.name.endsWith('.part')) {
             activePartName = entry.name.replace(/\.part$/, '');
             activePartBytes = st.size;
-          } else if (!entry.name.endsWith('.ytdl')) {
+          } else if (!entry.name.endsWith('.ytdl') && !entry.name.startsWith('.omnidl-archive')) {
             const rel = path.relative(dir, full);
             files.push(rel);
             if (!firstImage && IMAGE_EXTS.has(path.extname(entry.name).toLowerCase())) {
@@ -363,6 +388,7 @@ export class DownloadManager extends EventEmitter {
     if (task.status !== 'completed') {
       task.status = 'paused';
       task.speedBytesPerSec = 0;
+      task.progressIndeterminate = false;
       this.appendLog(task, '任务已暂停');
     }
     this.scheduleSave();
@@ -379,7 +405,7 @@ export class DownloadManager extends EventEmitter {
     this.appendLog(task, '任务重新加入下载队列');
     this.scheduleSave();
     this.emit('tasks-updated', tasks);
-    this.pumpQueue();
+    setTimeout(() => this.pumpQueue(), 300);
   }
 
   public restartTask(taskId: string): void {
@@ -543,24 +569,69 @@ export class DownloadManager extends EventEmitter {
     const decision = routeUrl(task.url, config);
     const extraCliArgs = decision.extraArgs.trim() ? splitCliArgs(decision.extraArgs) : [];
 
-    // 1. Pre-flight metadata probe to resolve real album/creator name, code & total file count
-    this.appendLog(task, '正在探测网盘合集名称与文件数量...');
-    const [probed, bunkrHtml, filesterInfo] = await Promise.all([
-      this.probeGalleryMetadata(resolved.path, [...commonArgs, ...extraCliArgs], task.url),
-      task.siteName === 'bunkr'
-        ? probeBunkrAlbumHtml(task.url)
-        : Promise.resolve<{ albumName?: string; totalFiles?: number }>({}),
-      task.siteName === 'filester'
-        ? discoverFilesterSubfolders(task.url)
-        : Promise.resolve<FilesterDiscoveryResult>({ directFileCount: 0, totalFiles: 0, subfolders: [] })
-    ]);
-    if (bunkrHtml.albumName && !probed.albumName) probed.albumName = bunkrHtml.albumName;
-    if (bunkrHtml.totalFiles && bunkrHtml.totalFiles > (probed.totalFiles || 0)) {
-      probed.totalFiles = bunkrHtml.totalFiles;
-    }
-    if (filesterInfo.albumName && !probed.albumName) probed.albumName = filesterInfo.albumName;
-    if (filesterInfo.totalFiles > (probed.totalFiles || 0)) {
-      probed.totalFiles = filesterInfo.totalFiles;
+    // 1. Fast metadata probe (skipped on resume if already cached!)
+    const hasCachedSubs = Array.isArray(task.cachedSubfolders) && task.cachedSubfolders.length > 0;
+    let probed: GalleryProbeMeta = {};
+    let filesterInfo: FilesterDiscoveryResult = {
+      directFileCount: 0,
+      totalFiles: task.totalFiles || 0,
+      subfolders: hasCachedSubs
+        ? task.cachedSubfolders!.map((c) => ({
+            url: c.url,
+            slug: c.url.split('/').pop() || '',
+            name: c.relPath,
+            relPath: c.relPath,
+            fileCount: c.fileCount
+          }))
+        : []
+    };
+
+    if (hasCachedSubs) {
+      this.appendLog(task, `复用已缓存的 ${filesterInfo.subfolders.length} 个子目录，跳过重复解析...`);
+    } else if (task.albumName && task.totalFiles > 0) {
+      this.appendLog(task, '复用已缓存合集元数据，直接继续下载...');
+    } else {
+      this.appendLog(task, '正在探测网盘合集名称与文件数量...');
+      const [gdlProbed, bunkrHtml, fsInfo] = await Promise.all([
+        this.probeGalleryMetadata(resolved.path, [...commonArgs, ...extraCliArgs], task.url),
+        task.siteName === 'bunkr'
+          ? probeBunkrAlbumHtml(task.url)
+          : Promise.resolve<{ albumName?: string; totalFiles?: number }>({}),
+        task.siteName === 'filester'
+          ? discoverFilesterSubfolders(task.url)
+          : Promise.resolve<FilesterDiscoveryResult>({ directFileCount: 0, totalFiles: 0, subfolders: [] })
+      ]);
+      probed = gdlProbed;
+      filesterInfo = fsInfo;
+      if (bunkrHtml.albumName && !probed.albumName) probed.albumName = bunkrHtml.albumName;
+      if (bunkrHtml.totalFiles && bunkrHtml.totalFiles > (probed.totalFiles || 0)) {
+        probed.totalFiles = bunkrHtml.totalFiles;
+      }
+      if (filesterInfo.albumName && !probed.albumName) probed.albumName = filesterInfo.albumName;
+      if (filesterInfo.totalFiles > (probed.totalFiles || 0)) {
+        probed.totalFiles = filesterInfo.totalFiles;
+      }
+
+      // Generic HTML title fallback for GoonBox or any host whose gallery-dl extractor omits album_name
+      if (
+        !handle.pausedByUser &&
+        (!probed.albumName || probed.albumName.toLowerCase() === task.linkCode.toLowerCase()) &&
+        task.siteName !== 'bunkr'
+      ) {
+        const genericHtml = await probeGenericAlbumHtml(task.url, task.siteName, task.linkCode);
+        if (genericHtml.albumName) probed.albumName = genericHtml.albumName;
+        if (genericHtml.totalFiles && genericHtml.totalFiles > (probed.totalFiles || 0)) {
+          probed.totalFiles = genericHtml.totalFiles;
+        }
+      }
+
+      if (filesterInfo.subfolders.length > 0) {
+        task.cachedSubfolders = filesterInfo.subfolders.map((s) => ({
+          url: s.url,
+          relPath: s.relPath,
+          fileCount: s.fileCount
+        }));
+      }
     }
 
     if (handle.pausedByUser) return;
@@ -597,7 +668,20 @@ export class DownloadManager extends EventEmitter {
     this.emit('tasks-updated', this.store.getTasks());
 
     // 2. Build full download command
-    const args: string[] = ['-D', task.outputDir, '--retries', '5', ...commonArgs];
+    const archiveDb = path.join(task.outputDir, '.omnidl-archive.sqlite3');
+    const args: string[] = [
+      '-D',
+      task.outputDir,
+      '--download-archive',
+      archiveDb,
+      '-o',
+      'output.progress=true',
+      '-o',
+      'downloader.progress=0.5',
+      '--retries',
+      '5',
+      ...commonArgs
+    ];
 
     if (config.network.speedLimitEnabled && config.network.speedLimitKBps > 0) {
       args.push('--limit-rate', `${config.network.speedLimitKBps}K`);
@@ -662,24 +746,30 @@ export class DownloadManager extends EventEmitter {
         });
       }
 
+      let liveFilePct: number | null = null;
       handle.pollTimer = setInterval(() => {
+        if (handle.pausedByUser) return;
         const now = Date.now();
         const stats = scanDirectoryStats(task.outputDir);
         const dtSec = Math.max(0.2, (now - handle.lastTick) / 1000);
         const deltaBytes = Math.max(0, stats.totalBytes - handle.lastBytes);
 
         task.downloadedBytes = stats.totalBytes;
-        task.speedBytesPerSec = Math.round(deltaBytes / dtSec);
+        if (deltaBytes > 0) task.speedBytesPerSec = Math.round(deltaBytes / dtSec);
         task.completedFiles = stats.files.length;
         if (stats.files.length > task.totalFiles) task.totalFiles = stats.files.length;
         task.fileNames = stats.files;
         if (stats.firstImage && !task.thumbnailPath) task.thumbnailPath = stats.firstImage;
         if (task.startedAt) task.elapsedMs = now - task.startedAt;
-        if (stats.activePartName) {
+        if (liveFilePct !== null) {
+          task.progress = liveFilePct;
+          task.progressIndeterminate = false;
+        } else if (stats.activePartName) {
           task.currentFileName = stats.activePartName;
-          task.progress = Math.min(95, Math.max(8, (task.progress + 7) % 95));
+          task.progressIndeterminate = true;
         } else if (task.totalFiles > 0) {
           task.progress = Math.min(99, Math.round((task.completedFiles / task.totalFiles) * 100));
+          task.progressIndeterminate = false;
         }
 
         handle.lastBytes = stats.totalBytes;
@@ -687,29 +777,47 @@ export class DownloadManager extends EventEmitter {
         this.emit('tasks-updated', this.store.getTasks());
       }, 800);
 
+      const doneSubs = new Set(task.completedSubfolderUrls || []);
       for (let i = 0; i < targets.length; i++) {
         if (handle.pausedByUser) return;
         const tgt = targets[i];
+        if (doneSubs.has(tgt.url)) {
+          this.appendLog(task, `[子目录 ${i + 1}/${targets.length}] 已完成，跳过: ${tgt.label}`);
+          continue;
+        }
         fs.mkdirSync(tgt.dir, { recursive: true });
-        // Replace -D <outputDir> with target subfolder dir
         const subArgs = [...args];
         const dIdx = subArgs.indexOf('-D');
         if (dIdx >= 0 && dIdx + 1 < subArgs.length) subArgs[dIdx + 1] = tgt.dir;
         subArgs.push(tgt.url);
 
+        liveFilePct = null;
         task.commandPreview = `"${resolved.path}" ${subArgs.join(' ')}`;
         this.appendLog(task, `[子目录 ${i + 1}/${targets.length}] ${tgt.label} -> ${tgt.url}`);
         this.emit('tasks-updated', this.store.getTasks());
 
-        await new Promise<void>((resolveSub) => {
+        const subExitCode = await new Promise<number>((resolveSub) => {
           const subProc = spawn(resolved.path, subArgs, { env, windowsHide: true });
           handle.proc = subProc;
           const onSubOut = (chunk: Buffer, isErr: boolean) => {
-            for (const line of chunk.toString('utf8').split(/\r?\n/).filter(Boolean)) {
+            if (handle.pausedByUser) return;
+            for (const line of chunk.toString('utf8').split(/[\r\n]+/).filter(Boolean)) {
+              const prog = parseGalleryProgressLine(line);
+              if (prog) {
+                if (prog.pct !== undefined) {
+                  liveFilePct = prog.pct;
+                  task.progress = prog.pct;
+                  task.progressIndeterminate = false;
+                }
+                if (prog.speedBytes !== undefined) task.speedBytesPerSec = prog.speedBytes;
+                this.emit('tasks-updated', this.store.getTasks());
+                continue;
+              }
               this.appendLog(task, isErr ? `[stderr] ${line}` : line);
               const trimmed = line.replace(/^#\s*/, '').trim();
               if (trimmed && !isErr && (trimmed.includes(path.sep) || trimmed.includes('/'))) {
                 task.currentFileName = path.basename(trimmed);
+                liveFilePct = null;
               }
             }
           };
@@ -717,10 +825,16 @@ export class DownloadManager extends EventEmitter {
           subProc.stderr.on('data', (c) => onSubOut(c, true));
           subProc.on('error', (err) => {
             this.appendLog(task, `[子目录错误] ${err.message}`);
-            resolveSub();
+            resolveSub(1);
           });
-          subProc.on('close', () => resolveSub());
+          subProc.on('close', (code) => resolveSub(code ?? 1));
         });
+
+        if (!handle.pausedByUser && subExitCode === 0) {
+          doneSubs.add(tgt.url);
+          task.completedSubfolderUrls = Array.from(doneSubs);
+          this.scheduleSave();
+        }
       }
 
       const wasPaused = handle.pausedByUser;
@@ -750,7 +864,9 @@ export class DownloadManager extends EventEmitter {
     const proc = spawn(resolved.path, args, { env, windowsHide: true });
     handle.proc = proc;
 
+    let singleLivePct: number | null = null;
     handle.pollTimer = setInterval(() => {
+      if (handle.pausedByUser) return;
       const now = Date.now();
       const stats = scanDirectoryStats(task.outputDir);
       const dtSec = Math.max(0.2, (now - handle.lastTick) / 1000);
@@ -760,7 +876,7 @@ export class DownloadManager extends EventEmitter {
         task.status = 'downloading';
       }
       task.downloadedBytes = stats.totalBytes;
-      task.speedBytesPerSec = Math.round(deltaBytes / dtSec);
+      if (deltaBytes > 0) task.speedBytesPerSec = Math.round(deltaBytes / dtSec);
       task.completedFiles = stats.files.length;
       if (stats.files.length > task.totalFiles) {
         task.totalFiles = stats.files.length;
@@ -772,17 +888,21 @@ export class DownloadManager extends EventEmitter {
       if (task.startedAt) {
         task.elapsedMs = now - task.startedAt;
       }
-      if (stats.activePartName) {
+      if (singleLivePct !== null) {
+        task.progress = singleLivePct;
+        task.progressIndeterminate = false;
+      } else if (stats.activePartName) {
         task.currentFileName = stats.activePartName;
         const expected = probed.fileSizes?.[stats.activePartName] || 0;
         if (expected > 0 && stats.activePartBytes !== undefined) {
           task.progress = Math.min(99, Math.round((stats.activePartBytes / expected) * 100));
+          task.progressIndeterminate = false;
         } else {
-          // Smoothly pulse progress when host omits Content-Length
-          task.progress = Math.min(95, Math.max(8, (task.progress + 7) % 95));
+          task.progressIndeterminate = true;
         }
       } else if (task.totalFiles > 0) {
         task.progress = Math.min(99, Math.round((task.completedFiles / task.totalFiles) * 100));
+        task.progressIndeterminate = false;
       }
 
       handle.lastBytes = stats.totalBytes;
@@ -791,15 +911,27 @@ export class DownloadManager extends EventEmitter {
     }, 800);
 
     const onOutput = (chunk: Buffer, isErr: boolean) => {
-      const lines = chunk.toString('utf8').split(/\r?\n/).filter(Boolean);
+      if (handle.pausedByUser) return;
+      const lines = chunk.toString('utf8').split(/[\r\n]+/).filter(Boolean);
       for (const line of lines) {
+        const prog = parseGalleryProgressLine(line);
+        if (prog) {
+          if (task.status === 'parsing') task.status = 'downloading';
+          if (prog.pct !== undefined) {
+            singleLivePct = prog.pct;
+            task.progress = prog.pct;
+            task.progressIndeterminate = false;
+          }
+          if (prog.speedBytes !== undefined) task.speedBytesPerSec = prog.speedBytes;
+          continue;
+        }
         if (task.status === 'parsing') task.status = 'downloading';
         this.appendLog(task, isErr ? `[stderr] ${line}` : line);
 
-        // Track currently downloading filename separately without overwriting album title
         const trimmed = line.replace(/^#\s*/, '').trim();
         if (trimmed && !isErr && (trimmed.includes(path.sep) || trimmed.includes('/'))) {
           task.currentFileName = path.basename(trimmed);
+          singleLivePct = null;
         }
       }
       this.emit('tasks-updated', this.store.getTasks());
@@ -897,6 +1029,13 @@ export class DownloadManager extends EventEmitter {
     const ffmpeg = this.engines.resolveBinary('ffmpeg', config);
     const yt = config.sites.youtube;
     const args: string[] = [
+      '--encoding',
+      'utf-8',
+      '--continue',
+      '--retries',
+      '5',
+      '--fragment-retries',
+      '5',
       '--newline',
       '--no-colors',
       '--progress-template',
@@ -962,6 +1101,7 @@ export class DownloadManager extends EventEmitter {
     this.active.set(task.id, handle);
 
     const handleLine = (line: string, isErr: boolean) => {
+      if (handle.pausedByUser) return;
       if (line.startsWith('OMNIDL_PROG|')) {
         const parts = line.split('|');
         const pctStr = (parts[1] || '').replace('%', '').trim();
@@ -1069,6 +1209,7 @@ export class DownloadManager extends EventEmitter {
       let downloaded = 0;
 
       res.on('data', (chunk: Buffer) => {
+        if (handle.pausedByUser) return;
         downloaded += chunk.length;
         const now = Date.now();
         const dt = (now - handle.lastTick) / 1000;
@@ -1150,6 +1291,7 @@ export class DownloadManager extends EventEmitter {
 
     task.status = 'completed';
     task.progress = 100;
+    task.progressIndeterminate = false;
     task.speedBytesPerSec = 0;
     task.currentFileName = undefined;
     task.finishedAt = Date.now();
@@ -1171,6 +1313,7 @@ export class DownloadManager extends EventEmitter {
   private failTask(task: TaskItem, reason: string): void {
     task.status = 'error';
     task.speedBytesPerSec = 0;
+    task.progressIndeterminate = false;
     task.currentFileName = undefined;
     task.errorMessage = reason;
     this.appendLog(task, `[错误] ${reason}`);

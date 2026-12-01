@@ -39,6 +39,12 @@ export interface CustomRouteRule {
   enabled: boolean;
 }
 
+export interface CachedSubfolderTarget {
+  url: string;
+  relPath: string;
+  fileCount: number;
+}
+
 export interface AppConfig {
   general: {
     language: 'zh-CN' | 'en-US';
@@ -147,9 +153,9 @@ export interface TaskItem {
   id: string;
   url: string;
   title: string;
-  siteName: string; // e.g. 'bunkr', 'gofile', 'filester'
-  albumName: string; // e.g. 'e000e77'
-  linkCode: string; // e.g. 'SKtdcBtt', 'fe378ff6c93eda7e'
+  siteName: string;
+  albumName: string;
+  linkCode: string;
   currentFileName?: string;
   engine: EngineType;
   status: TaskStatus;
@@ -159,11 +165,14 @@ export interface TaskItem {
   totalFiles: number;
   completedFiles: number;
   progress: number;
+  progressIndeterminate?: boolean;
   speedBytesPerSec: number;
   downloadedBytes: number;
   totalBytes: number;
   fileNames: string[];
   thumbnailPath?: string;
+  cachedSubfolders?: CachedSubfolderTarget[];
+  completedSubfolderUrls?: string[];
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;

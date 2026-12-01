@@ -22,6 +22,11 @@ const DOMAIN_FAMILIES: DomainFamilyRule[] = [
     engine: 'gallery-dl'
   },
   {
+    siteName: 'goonbox',
+    pattern: /(^|\.)goonbox\./i,
+    engine: 'gallery-dl'
+  },
+  {
     siteName: 'gofile',
     pattern: /(^|\.)gofile\./i,
     engine: 'gallery-dl'
@@ -214,10 +219,10 @@ export function parseUrlIdentity(rawUrl: string): ParsedUrlIdentity {
 
     const segs = parsed.pathname.split('/').filter(Boolean);
     let linkCode = '';
-    if (segs.length > 0) {
-      linkCode = decodeURIComponent(segs[segs.length - 1]);
-    } else if (parsed.searchParams.get('v')) {
+    if (parsed.searchParams.get('v')) {
       linkCode = parsed.searchParams.get('v') || '';
+    } else if (segs.length > 0) {
+      linkCode = decodeURIComponent(segs[segs.length - 1]);
     }
 
     const normalizedKey = linkCode ? `${siteName}:${linkCode}` : trimmed.toLowerCase();

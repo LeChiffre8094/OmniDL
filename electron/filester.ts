@@ -23,6 +23,17 @@ export interface FilesterEntry {
   name: string;
 }
 
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
+    .replace(/&nbsp;/g, ' ');
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit = {},
@@ -62,31 +73,79 @@ async function fetchWithTimeout(
 async function fetchText(
   url: string,
   headers: Record<string, string> = {},
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeoutMs = 12000
 ): Promise<string> {
-  const res = await fetchWithTimeout(url, { method: 'GET', headers }, 15000, signal);
+  const res = await fetchWithTimeout(url, { method: 'GET', headers }, timeoutMs, signal);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return await res.text();
 }
 
-export async function probeBunkrAlbumHtml(
-  rawUrl: string
+function isUsableAlbumTitle(candidate: string, siteName: string, linkCode: string): boolean {
+  const clean = candidate.trim();
+  if (!clean || clean.length > 160) return false;
+  const lower = clean.toLowerCase();
+  if (
+    lower === siteName.toLowerCase() ||
+    lower === linkCode.toLowerCase() ||
+    lower.includes('just a moment') ||
+    lower.includes('attention required') ||
+    lower.includes('access denied') ||
+    lower.includes('404') ||
+    lower.includes('cloudflare')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export async function probeGenericAlbumHtml(
+  rawUrl: string,
+  siteName: string,
+  linkCode: string
 ): Promise<{ albumName?: string; totalFiles?: number }> {
   try {
     const parsed = new URL(rawUrl);
-    if (!parsed.pathname.startsWith('/a/')) return {};
-    const canonical = `https://bunkr.cr${parsed.pathname}`;
-    const html = await fetchText(canonical, { Referer: 'https://bunkr.cr/' });
+    const html = await fetchText(rawUrl, { Referer: `${parsed.origin}/` }, undefined, 10000);
     let albumName: string | undefined;
     let totalFiles: number | undefined;
 
-    const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    if (h1Match) {
-      const cleaned = h1Match[1].replace(/<[^>]+>/g, '').trim();
-      if (cleaned && cleaned.length < 160) albumName = cleaned;
+    // 1. og:title meta tag
+    const ogMatch =
+      html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
+    if (ogMatch) {
+      const cleaned = decodeHtmlEntities(ogMatch[1])
+        .replace(/\s*[-|·•—]\s*(?:GoonBox|Bunkr|Filester|Cyberdrop|Pixeldrain|Gofile|EroMe).*$/i, '')
+        .trim();
+      if (isUsableAlbumTitle(cleaned, siteName, linkCode)) albumName = cleaned;
     }
 
-    const filesMatch = html.match(/(\d[\d,]*)\s+Files?\b/i);
+    // 2. First meaningful <h1>
+    if (!albumName) {
+      const h1Re = /<h1[^>]*>([\s\S]*?)<\/h1>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = h1Re.exec(html)) !== null) {
+        const cleaned = decodeHtmlEntities(m[1].replace(/<[^>]+>/g, '')).trim();
+        if (isUsableAlbumTitle(cleaned, siteName, linkCode)) {
+          albumName = cleaned;
+          break;
+        }
+      }
+    }
+
+    // 3. <title> fallback
+    if (!albumName) {
+      const tMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      if (tMatch) {
+        const cleaned = decodeHtmlEntities(tMatch[1])
+          .replace(/\s*[-|·•—]\s*(?:GoonBox|Bunkr|Filester|Cyberdrop|Pixeldrain|Gofile|EroMe).*$/i, '')
+          .trim();
+        if (isUsableAlbumTitle(cleaned, siteName, linkCode)) albumName = cleaned;
+      }
+    }
+
+    const filesMatch = html.match(/(\d[\d,]*)\s+(?:Files?|Images?|Photos?|Videos?|Items?)\b/i);
     if (filesMatch) {
       const n = parseInt(filesMatch[1].replace(/,/g, ''), 10);
       if (!Number.isNaN(n) && n > 0) totalFiles = n;
@@ -98,15 +157,28 @@ export async function probeBunkrAlbumHtml(
   }
 }
 
+export async function probeBunkrAlbumHtml(
+  rawUrl: string
+): Promise<{ albumName?: string; totalFiles?: number }> {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.pathname.startsWith('/a/')) return {};
+    const canonical = `https://bunkr.cr${parsed.pathname}`;
+    return await probeGenericAlbumHtml(canonical, 'bunkr', parsed.pathname.split('/').pop() || '');
+  } catch {
+    return {};
+  }
+}
+
 function extractFilesterTitle(html: string): string | undefined {
   const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
   if (h1) {
-    const clean = h1[1].replace(/<[^>]+>/g, '').trim();
+    const clean = decodeHtmlEntities(h1[1].replace(/<[^>]+>/g, '')).trim();
     if (clean && clean.length < 160) return clean;
   }
   const t = html.match(/<title>([^<]+)<\/title>/i);
   if (t) {
-    const clean = t[1].replace(/\s*[-|]\s*Filester.*$/i, '').trim();
+    const clean = decodeHtmlEntities(t[1]).replace(/\s*[-|]\s*Filester.*$/i, '').trim();
     if (clean) return clean;
   }
   return undefined;
@@ -128,7 +200,6 @@ function extractChildFolders(
   const found: Array<{ slug: string; name: string; fileCount: number }> = [];
   const seen = new Set<string>([currentSlug]);
 
-  // Match anchor tags pointing to /f/<subslug>
   const linkRe = /<a\b[^>]*href=["'](?:https?:\/\/[^"']+)?\/f\/([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let m: RegExpExecArray | null;
   while ((m = linkRe.exec(html)) !== null) {
@@ -136,8 +207,7 @@ function extractChildFolders(
     if (!slug || seen.has(slug)) continue;
     seen.add(slug);
 
-    const innerText = m[2]
-      .replace(/<[^>]+>/g, '\n')
+    const innerText = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, '\n'))
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
@@ -160,6 +230,7 @@ function extractChildFolders(
   return found;
 }
 
+// High-speed parallel BFS subfolder discovery (Promise.all per depth level)
 export async function discoverFilesterSubfolders(
   rawUrl: string,
   signal?: AbortSignal
@@ -179,53 +250,66 @@ export async function discoverFilesterSubfolders(
   const visited = new Set<string>([rootSlug]);
 
   try {
-    const rootHtml = await fetchText(canonicalUrl, { Referer: 'https://filester.me/' }, signal);
+    const rootHtml = await fetchText(canonicalUrl, { Referer: 'https://filester.me/' }, signal, 12000);
     result.albumName = extractFilesterTitle(rootHtml);
     result.directFileCount = extractDirectFileCount(rootHtml);
 
-    const queue: Array<{ slug: string; name: string; relPath: string; fileCount: number; depth: number }> = [];
+    let currentLevel: Array<{ slug: string; name: string; relPath: string; fileCount: number }> = [];
     for (const child of extractChildFolders(rootHtml, rootSlug)) {
       if (visited.has(child.slug)) continue;
       visited.add(child.slug);
-      queue.push({
+      currentLevel.push({
         slug: child.slug,
         name: child.name,
         relPath: sanitizeFolderName(child.name),
-        fileCount: child.fileCount,
-        depth: 1
+        fileCount: child.fileCount
       });
     }
 
-    // BFS up to depth 3 so nested folders inside subfolders are also discovered
-    while (queue.length > 0 && result.subfolders.length < 100) {
-      const item = queue.shift()!;
-      const subUrl = `https://filester.me/f/${item.slug}`;
-      let nestedChildren: Array<{ slug: string; name: string; fileCount: number }> = [];
-      let leafFileCount = item.fileCount;
+    // Parallel BFS up to depth 3 (all subfolders in each level probed concurrently!)
+    for (let depth = 1; depth <= 3 && currentLevel.length > 0 && result.subfolders.length < 100; depth++) {
+      const nextLevel: Array<{ slug: string; name: string; relPath: string; fileCount: number }> = [];
 
-      if (item.depth < 3) {
-        try {
-          const subHtml = await fetchText(subUrl, { Referer: canonicalUrl }, signal);
-          const parsedCount = extractDirectFileCount(subHtml);
-          if (parsedCount > 0) leafFileCount = parsedCount;
-          nestedChildren = extractChildFolders(subHtml, item.slug).filter((c) => !visited.has(c.slug));
-        } catch {
-          // If probing child fails, still queue it for gallery-dl
-        }
-      }
+      const inspected = await Promise.all(
+        currentLevel.map(async (item) => {
+          const subUrl = `https://filester.me/f/${item.slug}`;
+          if (depth >= 3) {
+            return { item, subUrl, leafFileCount: item.fileCount, nested: [] as Array<{ slug: string; name: string; fileCount: number }> };
+          }
+          try {
+            const subHtml = await fetchText(subUrl, { Referer: canonicalUrl }, signal, 10000);
+            const parsedCount = extractDirectFileCount(subHtml);
+            const leafFileCount = parsedCount > 0 ? parsedCount : item.fileCount;
+            const nested = extractChildFolders(subHtml, item.slug);
+            return { item, subUrl, leafFileCount, nested };
+          } catch {
+            return { item, subUrl, leafFileCount: item.fileCount, nested: [] as Array<{ slug: string; name: string; fileCount: number }> };
+          }
+        })
+      );
 
-      if (nestedChildren.length > 0) {
-        for (const nc of nestedChildren) {
-          visited.add(nc.slug);
-          queue.push({
-            slug: nc.slug,
-            name: nc.name,
-            relPath: path.join(item.relPath, sanitizeFolderName(nc.name)),
-            fileCount: nc.fileCount,
-            depth: item.depth + 1
-          });
-        }
-        if (leafFileCount > 0) {
+      for (const { item, subUrl, leafFileCount, nested } of inspected) {
+        const freshNested = nested.filter((c) => !visited.has(c.slug));
+        if (freshNested.length > 0) {
+          for (const nc of freshNested) {
+            visited.add(nc.slug);
+            nextLevel.push({
+              slug: nc.slug,
+              name: nc.name,
+              relPath: path.join(item.relPath, sanitizeFolderName(nc.name)),
+              fileCount: nc.fileCount
+            });
+          }
+          if (leafFileCount > 0) {
+            result.subfolders.push({
+              url: subUrl,
+              slug: item.slug,
+              name: item.name,
+              relPath: item.relPath,
+              fileCount: leafFileCount
+            });
+          }
+        } else {
           result.subfolders.push({
             url: subUrl,
             slug: item.slug,
@@ -234,15 +318,9 @@ export async function discoverFilesterSubfolders(
             fileCount: leafFileCount
           });
         }
-      } else {
-        result.subfolders.push({
-          url: subUrl,
-          slug: item.slug,
-          name: item.name,
-          relPath: item.relPath,
-          fileCount: leafFileCount
-        });
       }
+
+      currentLevel = nextLevel;
     }
 
     const subSum = result.subfolders.reduce((acc, s) => acc + (s.fileCount || 0), 0);
@@ -284,7 +362,7 @@ export async function runNativeFilesterFallback(
       const slug = m[1];
       if (seenSlugs.has(slug)) continue;
       seenSlugs.add(slug);
-      const textName = m[2].replace(/<[^>]+>/g, '').trim();
+      const textName = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, '')).trim();
       entries.push({ slug, name: textName || `${slug}.bin` });
     }
 

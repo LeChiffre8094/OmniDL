@@ -171,7 +171,7 @@ export const TaskCard: React.FC<Props> = ({
             <span className={`engine-badge ${task.engine}`}>{task.engine}</span>
             <div className="progress-track">
               <div
-                className={`progress-fill ${task.status === 'error' ? 'error' : ''}`}
+                className={`progress-fill ${task.status === 'error' ? 'error' : ''} ${task.progressIndeterminate && isRunning ? 'indeterminate' : ''}`}
                 style={{ width: `${Math.min(100, Math.max(0, task.progress))}%` }}
               />
             </div>
