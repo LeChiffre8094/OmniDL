@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-electron/
+release/
+bin/*.exe
+data/
+downloads/
+*.log
+.DS_Store
