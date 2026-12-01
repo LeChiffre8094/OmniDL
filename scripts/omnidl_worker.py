@@ -1,9 +1,10 @@
+import io
 import json
 import os
 import sys
 
-# Force UTF-8 across stdin/stdout/stderr on Windows so Chinese/CJK titles never garble
-for stream in (sys.stdin, sys.stdout, sys.stderr):
+# Force UTF-8 across stdout/stderr on Windows so Chinese/CJK titles never garble
+for stream in (sys.stdout, sys.stderr):
     try:
         stream.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
@@ -18,6 +19,7 @@ HAS_YT_DLP = False
 
 try:
     import gallery_dl  # noqa: F401
+    import gallery_dl.output  # noqa: F401
     HAS_GALLERY_DL = True
 except Exception:
     pass
@@ -38,6 +40,9 @@ raw_line = sys.stdin.readline()
 if not raw_line:
     sys.exit(0)
 
+# Replace stdin with a fresh empty stream so gallery-dl / yt-dlp never fail calling stdin.reconfigure()
+sys.stdin = io.StringIO("")
+
 job = json.loads(raw_line.strip())
 engine = job.get("engine", "")
 args = job.get("args", [])
@@ -50,6 +55,11 @@ for k, v in env_patch.items():
         os.environ[k] = str(v)
 
 if engine == "gallery-dl":
+    # stdout/stderr are already UTF-8 configured above; skip gallery-dl's redundant stream.reconfigure()
+    try:
+        gallery_dl.output.configure_standard_streams = lambda: None
+    except Exception:
+        pass
     sys.argv = ["gallery-dl", *args]
     try:
         rc = gallery_dl.main()
