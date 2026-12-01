@@ -28,16 +28,22 @@ jobs:
       - name: Package Windows portable directory
         run: npx electron-builder --win dir
 
-      - name: Assemble clean portable ZIP with bundled bin/
+      - name: Assemble clean portable ZIP (app/, bin/, data/, downloads/, OmniDL.exe)
         shell: pwsh
         run: |
-          $out = "release/win-unpacked"
-          New-Item -ItemType Directory -Force -Path "$out/bin", "$out/data", "$out/downloads" | Out-Null
-          Copy-Item "bin/*" "$out/bin/" -Force
-          Compress-Archive -Path "$out/*" -DestinationPath "release/OmniDL-v0.02-win-x64-portable.zip" -Force
+          $pkg = "release/portable"
+          if (Test-Path $pkg) { Remove-Item -Recurse -Force $pkg }
+          New-Item -ItemType Directory -Force -Path "$pkg/app", "$pkg/bin", "$pkg/data", "$pkg/downloads" | Out-Null
+          Copy-Item "release/win-unpacked/*" "$pkg/app/" -Recurse -Force
+          Copy-Item "bin/*" "$pkg/bin/" -Force
+
+          $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /target:winexe /optimize+ /win32icon:assets\icon.ico /out:"$pkg\OmniDL.exe" scripts\Launcher.cs
+
+          Compress-Archive -Path "$pkg/*" -DestinationPath "release/OmniDL-v0.03-win-x64-portable.zip" -Force
 
       - name: Upload portable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OmniDL-v0.02-win-x64-portable
-          path: release/OmniDL-v0.02-win-x64-portable.zip
+          name: OmniDL-v0.03-win-x64-portable
+          path: release/OmniDL-v0.03-win-x64-portable.zip
