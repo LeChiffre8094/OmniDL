@@ -34,10 +34,10 @@ jobs:
           $out = "release/win-unpacked"
           New-Item -ItemType Directory -Force -Path "$out/bin", "$out/data", "$out/downloads" | Out-Null
           Copy-Item "bin/*" "$out/bin/" -Force
-          Compress-Archive -Path "$out/*" -DestinationPath "release/OmniDL-v0.01-win-x64-portable.zip" -Force
+          Compress-Archive -Path "$out/*" -DestinationPath "release/OmniDL-v0.02-win-x64-portable.zip" -Force
 
       - name: Upload portable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OmniDL-v0.01-win-x64-portable
-          path: release/OmniDL-v0.01-win-x64-portable.zip
+          name: OmniDL-v0.02-win-x64-portable
+          path: release/OmniDL-v0.02-win-x64-portable.zip
