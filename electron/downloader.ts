@@ -547,7 +547,7 @@ export class DownloadManager extends EventEmitter {
     this.appendLog(task, '正在探测网盘合集名称与文件数量...');
     const [probed, bunkrHtml] = await Promise.all([
       this.probeGalleryMetadata(resolved.path, [...commonArgs, ...extraCliArgs], task.url),
-      task.siteName === 'bunkr' ? probeBunkrAlbumHtml(task.url) : Promise.resolve({})
+      task.siteName === 'bunkr' ? probeBunkrAlbumHtml(task.url) : Promise.resolve<{ albumName?: string; totalFiles?: number }>({})
     ]);
     if (bunkrHtml.albumName && !probed.albumName) probed.albumName = bunkrHtml.albumName;
     if (bunkrHtml.totalFiles && bunkrHtml.totalFiles > (probed.totalFiles || 0)) {
