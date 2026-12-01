@@ -1,0 +1,45 @@
+name: Build OmniDL Windows Portable
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-win:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Fetch latest bundled engines (gallery-dl, yt-dlp, ffmpeg)
+        shell: pwsh
+        run: ./scripts/fetch-engines.ps1
+
+      - name: Build renderer and Electron main process
+        run: npm run build
+
+      - name: Package Windows portable directory
+        run: npx electron-builder --win dir
+
+      - name: Assemble clean portable ZIP with bundled bin/
+        shell: pwsh
+        run: |
+          $out = "release/win-unpacked"
+          New-Item -ItemType Directory -Force -Path "$out/bin", "$out/data", "$out/downloads" | Out-Null
+          Copy-Item "bin/*" "$out/bin/" -Force
+          Compress-Archive -Path "$out/*" -DestinationPath "release/OmniDL-v0.01-win-x64-portable.zip" -Force
+
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OmniDL-v0.01-win-x64-portable
+          path: release/OmniDL-v0.01-win-x64-portable.zip
