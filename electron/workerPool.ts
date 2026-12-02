@@ -99,7 +99,8 @@ export class WarmWorkerPool {
   public dispatch(
     engine: 'gallery-dl' | 'yt-dlp',
     args: string[],
-    envPatch: Record<string, string | null>
+    envPatch: Record<string, string | null>,
+    threads = 4
   ): ChildProcess | null {
     if (this.closed || !this.isAvailable()) return null;
 
@@ -118,7 +119,7 @@ export class WarmWorkerPool {
 
     if (!slot || !slot.proc.stdin) return null;
 
-    const payload = JSON.stringify({ engine, args, env: envPatch }) + '\n';
+    const payload = JSON.stringify({ engine, args, env: envPatch, threads }) + '\n';
     try {
       slot.proc.stdin.write(payload);
       slot.proc.stdin.end();

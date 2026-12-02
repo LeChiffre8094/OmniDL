@@ -169,7 +169,7 @@ function scanDirectoryStats(dir: string): {
           const st = fs.statSync(full);
           totalBytes += st.size;
           if (entry.name.endsWith('.part')) {
-            activePartName = entry.name.replace(/\.part$/, '');
+            activePartName = entry.name.replace(/(?:\.omnidl)?\.part$/, '');
             activePartBytes = st.size;
           } else if (!entry.name.endsWith('.ytdl') && !entry.name.startsWith('.omnidl-archive')) {
             const rel = path.relative(dir, full);
@@ -285,7 +285,7 @@ export class DownloadManager extends EventEmitter {
     config: AppConfig
   ): ChildProcess {
     if (resolved.viaPython) {
-      const warmProc = this.workerPool.dispatch(engine, args, buildWorkerEnvPatch(config));
+      const warmProc = this.workerPool.dispatch(engine, args, buildWorkerEnvPatch(config), config.network.maxThreadsPerTask || 4);
       if (warmProc) return warmProc;
       const mod = engine === 'gallery-dl' ? 'gallery_dl' : 'yt_dlp';
       return spawn(resolved.path, ['-u', '-m', mod, ...args], {
@@ -468,20 +468,57 @@ export class DownloadManager extends EventEmitter {
     setTimeout(() => this.pumpQueue(), 300);
   }
 
+  private cleanupStalePartFiles(dir: string): number {
+    if (!dir || !fs.existsSync(dir)) return 0;
+    let removed = 0;
+    const walk = (cur: string) => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(cur, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(cur, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (entry.isFile() && entry.name.endsWith('.omnidl.part')) {
+          try {
+            fs.unlinkSync(full);
+            removed++;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+    walk(dir);
+    return removed;
+  }
+
   public restartTask(taskId: string): void {
     this.pauseTask(taskId);
     const tasks = this.store.getTasks();
     const task = tasks.find((t) => t.id === taskId);
     if (!task) return;
 
+    const cleanedParts = this.cleanupStalePartFiles(task.outputDir);
+    const existing = scanDirectoryStats(task.outputDir);
+    task.completedFiles = existing.files.length;
+    task.downloadedBytes = existing.totalBytes;
+    task.fileNames = existing.files;
     task.status = 'queued';
     task.errorMessage = undefined;
     task.speedBytesPerSec = 0;
-    task.progress = 0;
-    this.appendLog(task, '手动重新开始任务');
+    task.progress =
+      task.totalFiles > 0 ? Math.min(99, Math.round((existing.files.length / task.totalFiles) * 100)) : 0;
+    this.appendLog(
+      task,
+      `手动重新开始（已校验保留本地 ${existing.files.length} 个完整文件，清理 ${cleanedParts} 个残缺临时分片）`
+    );
     this.scheduleSave();
     this.emit('tasks-updated', tasks);
-    this.pumpQueue();
+    setTimeout(() => this.pumpQueue(), 300);
   }
 
   public restartAllUnfinished(): void {

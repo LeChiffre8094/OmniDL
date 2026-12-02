@@ -349,7 +349,7 @@ export const PreferencesModal: React.FC<Props> = ({
                       }
                     />
                     <div className="pref-row" style={{ marginTop: 6 }}>
-                      <span className="pref-group-title">每个任务的最大并发分片数（网盘建议 2~6 防限流）</span>
+                      <span className="pref-group-title">单文件多线程分片数（IDM 式加速，Bunkr 等网盘建议 4~6 线程）</span>
                       <strong>{config.network.maxThreadsPerTask} 线程</strong>
                     </div>
                     <input
