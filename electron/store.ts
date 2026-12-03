@@ -1,7 +1,7 @@
 import { app } from 'electron';
 import fs from 'fs';
 import path from 'path';
-import { AppConfig, TaskItem } from './types';
+import { AppConfig, CustomRouteRule, TaskItem } from './types';
 
 export interface AppPaths {
   baseDir: string;
@@ -302,7 +302,7 @@ export class StoreManager {
       const existingRoutes = Array.isArray(merged.engines?.customRoutes)
         ? merged.engines.customRoutes
         : [];
-      const normalized = existingRoutes.map((r) => {
+      const normalized: CustomRouteRule[] = existingRoutes.map((r): CustomRouteRule => {
         // Upgrade unmodified legacy v0.07 bundled route so per-host proxy rules work cleanly
         if (
           r.id === 'route-cyberdrop' &&
