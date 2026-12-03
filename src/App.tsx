@@ -767,10 +767,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.12 — 原生调度 gallery-dl / yt-dlp / aria2 / HTTP');
+                showToastMsg('OmniDL v0.13 — 原生调度 gallery-dl / yt-dlp / aria2 / HTTP');
               }}
             >
-              <span>关于 OmniDL v0.12</span>
+              <span>关于 OmniDL v0.13</span>
             </button>
           </div>
         )}

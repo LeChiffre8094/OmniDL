@@ -550,7 +550,11 @@ export class DownloadManager extends EventEmitter {
 
       const baseDir = config.general.saveDir || this.store.paths.defaultDownloadsDir;
       const engineSub = config.general.separateByEngine ? engine : '';
-      const folderName = sanitizeFolderName(title);
+      // Torrents already include their own named subfolder; keep outer folder short to avoid Windows 260-char MAX_PATH error
+      const folderName =
+        engine === 'aria2'
+          ? sanitizeFolderName(`[bt] ${identity.linkCode || id}`)
+          : sanitizeFolderName(title);
       const outputDir = path.join(baseDir, engineSub, folderName);
 
       const task: TaskItem = {
@@ -1665,6 +1669,18 @@ export class DownloadManager extends EventEmitter {
     const trackers = await getBtTrackersString();
     if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
 
+    // Auto-shorten legacy long outer folder paths from earlier versions so retrying immediately works
+    if (task.outputDir.length > 95) {
+      const baseDir = config.general.saveDir || this.store.paths.defaultDownloadsDir;
+      const engineSub = config.general.separateByEngine ? task.engine : '';
+      const shortDir = path.join(baseDir, engineSub, sanitizeFolderName(`[bt] ${task.linkCode || task.id}`));
+      if (shortDir !== task.outputDir) {
+        task.outputDir = shortDir;
+        fs.mkdirSync(task.outputDir, { recursive: true });
+      }
+    }
+
+    const dhtFile = path.join(this.store.paths.dataDir, 'aria2-dht.dat');
     const targetInput = task.url.startsWith('file://')
       ? decodeURIComponent(task.url.replace(/^file:\/\/\/*/i, ''))
       : task.url;
@@ -1675,6 +1691,7 @@ export class DownloadManager extends EventEmitter {
       '--seed-time=0',
       '--enable-dht=true',
       '--enable-dht6=false',
+      `--dht-file-path=${dhtFile}`,
       '--enable-peer-exchange=true',
       '--bt-enable-lpd=true',
       '--bt-max-peers=80',
@@ -1715,10 +1732,31 @@ export class DownloadManager extends EventEmitter {
     });
     handle.proc = proc;
 
-    const handleAriaLine = (line: string, isErr: boolean) => {
+    let sawMetadataOnly = /^magnet:\?/i.test(task.url);
+    const handleAriaLine = (rawLine: string, isErr: boolean) => {
       if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+      const line = rawLine.replace(/\x1b\[[0-9;]*m/g, '').trim();
+      if (!line) return;
+
+      if (line.includes('[MEMORY][METADATA]')) {
+        if (line.includes('Download complete:')) {
+          sawMetadataOnly = false;
+          this.appendLog(task, '已获取磁力种子元数据，开始下载正片文件...');
+          this.emit('tasks-updated', this.store.getTasks());
+        }
+        return;
+      }
+
       const prog = parseAria2ProgressLine(line);
       if (prog) {
+        if (sawMetadataOnly && (prog.total || 0) < 100 * 1024) {
+          if (prog.peers !== undefined) {
+            task.currentFileName = `检索元数据 (节点: ${prog.peers})`;
+            this.emit('tasks-updated', this.store.getTasks());
+          }
+          return;
+        }
+        sawMetadataOnly = false;
         task.status = 'downloading';
         if (prog.downloaded !== undefined) task.downloadedBytes = prog.downloaded;
         if (prog.total !== undefined && prog.total > 0) task.totalBytes = prog.total;
@@ -1735,6 +1773,15 @@ export class DownloadManager extends EventEmitter {
         return;
       }
 
+      if (
+        line.startsWith('***') ||
+        /^={5,}$/.test(line) ||
+        /^-{5,}$/.test(line) ||
+        /^\[#\w+\s+\d+B\/\d+B/.test(line)
+      ) {
+        return;
+      }
+
       if (line.includes('Download complete:')) {
         const completedPath = line.split('Download complete:').pop()?.trim() || '';
         if (completedPath && !completedPath.endsWith('.torrent')) {
@@ -1745,10 +1792,8 @@ export class DownloadManager extends EventEmitter {
           }
         }
       }
-      if (!line.startsWith('***') && line.trim()) {
-        this.appendLog(task, isErr ? `[stderr] ${line}` : line);
-        this.emit('tasks-updated', this.store.getTasks());
-      }
+      this.appendLog(task, isErr ? `[stderr] ${line}` : line);
+      this.emit('tasks-updated', this.store.getTasks());
     };
 
     proc.stdout?.on('data', (chunk: Buffer) => {

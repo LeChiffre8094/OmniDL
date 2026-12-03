@@ -168,7 +168,9 @@ export const PreferencesModal: React.FC<Props> = ({
   const [publicIp, setPublicIp] = useState('点击右侧刷新检测');
   const [checkingIp, setCheckingIp] = useState(false);
   const [cookiesText, setCookiesText] = useState<string | null>(null);
-  const [loginSiteUrl, setLoginSiteUrl] = useState('https://x.com/i/flow/login');
+  const [loginSiteUrl, setLoginSiteUrl] = useState('https://www.pixiv.net/');
+  const [xAuthToken, setXAuthToken] = useState('');
+  const [xCt0, setXCt0] = useState('');
   const [cookieStatusMsg, setCookieStatusMsg] = useState('');
   const [newCompTarget, setNewCompTarget] = useState('');
   const routesEndRef = useRef<HTMLDivElement>(null);
@@ -454,6 +456,43 @@ export const PreferencesModal: React.FC<Props> = ({
                         }}
                       >
                         重置
+                      </button>
+                    </div>
+                    <div
+                      className="pref-row"
+                      style={{
+                        flexWrap: 'wrap',
+                        gap: 8,
+                        paddingTop: 6,
+                        borderTop: '1px dashed var(--border)'
+                      }}
+                    >
+                      <input
+                        className="pref-input"
+                        style={{ flex: 1, minWidth: 160 }}
+                        placeholder="X / 推特快捷填入: auth_token（从 Chrome F12 复制）"
+                        value={xAuthToken}
+                        onChange={(e) => setXAuthToken(e.target.value)}
+                      />
+                      <input
+                        className="pref-input"
+                        style={{ flex: 1, minWidth: 140 }}
+                        placeholder="ct0（可选）"
+                        value={xCt0}
+                        onChange={(e) => setXCt0(e.target.value)}
+                      />
+                      <button
+                        className="btn btn-primary"
+                        onClick={async () => {
+                          const res = await window.omnidl.saveXCookies(xAuthToken, xCt0);
+                          setCookieStatusMsg(res.message);
+                          if (res.ok) {
+                            setXAuthToken('');
+                            setXCt0('');
+                          }
+                        }}
+                      >
+                        写入 X Cookies
                       </button>
                     </div>
                     {cookieStatusMsg && (

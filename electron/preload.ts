@@ -73,6 +73,11 @@ const api = {
     targetUrl: string
   ): Promise<{ ok: boolean; count: number; message: string }> =>
     ipcRenderer.invoke('cookies:open-login', targetUrl),
+  saveXCookies: (
+    authToken: string,
+    ct0?: string
+  ): Promise<{ ok: boolean; message: string }> =>
+    ipcRenderer.invoke('cookies:save-x-token', { authToken, ct0 }),
 
   minimizeToTray: (): Promise<void> => ipcRenderer.invoke('window:minimize-tray'),
   closeWindow: (): Promise<void> => ipcRenderer.invoke('window:close'),

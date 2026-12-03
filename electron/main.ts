@@ -716,6 +716,16 @@ function registerIpc(): void {
         }
       });
 
+      const loginSes = session.fromPartition('persist:omnidl-login');
+      loginSes.webRequest.onBeforeSendHeaders((details, callback) => {
+        const headers = { ...details.requestHeaders };
+        headers['User-Agent'] =
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+        headers['sec-ch-ua'] = '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"';
+        headers['sec-ch-ua-mobile'] = '?0';
+        headers['sec-ch-ua-platform'] = '"Windows"';
+        callback({ requestHeaders: headers });
+      });
       loginWin.webContents.setUserAgent(
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
       );
@@ -765,6 +775,41 @@ function registerIpc(): void {
         }
       });
     });
+  });
+
+  ipcMain.handle('cookies:save-x-token', (_, { authToken, ct0 }: { authToken: string; ct0?: string }) => {
+    const cleanAuth = String(authToken || '').trim();
+    const cleanCt0 = String(ct0 || '').trim();
+    if (!cleanAuth) {
+      return { ok: false, message: '请先填写 auth_token' };
+    }
+    const existing = store.getCookiesContent();
+    const lineMap = new Map<string, string>();
+    for (const rawLine of existing.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const parts = trimmed.split('\t');
+      if (parts.length >= 7) {
+        lineMap.set(`${parts[0]}|${parts[2]}|${parts[5]}`, trimmed);
+      }
+    }
+    for (const domain of ['.x.com', '.twitter.com']) {
+      lineMap.set(
+        `${domain}|/|auth_token`,
+        [domain, 'TRUE', '/', 'TRUE', '1893456000', 'auth_token', cleanAuth].join('\t')
+      );
+      if (cleanCt0) {
+        lineMap.set(
+          `${domain}|/|ct0`,
+          [domain, 'TRUE', '/', 'TRUE', '1893456000', 'ct0', cleanCt0].join('\t')
+        );
+      }
+    }
+    const output =
+      ['# Netscape HTTP Cookie File', '# Saved by OmniDL Quick X Token', ...lineMap.values()].join('\n') +
+      '\n';
+    store.saveCookiesContent(output);
+    return { ok: true, message: '已成功写入 X / Twitter 登录态 Cookies' };
   });
 
   ipcMain.handle('cookies:export-file', async () => {
