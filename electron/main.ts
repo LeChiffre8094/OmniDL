@@ -562,6 +562,9 @@ function registerIpc(): void {
   ipcMain.handle('tasks:retry-with-proxy', (_, { id, proxyOverride }) =>
     downloader.retryTaskWithProxy(id, proxyOverride)
   );
+  ipcMain.handle('tasks:confirm-torrent-selection', (_, { id, indices }) =>
+    downloader.confirmTorrentSelection(id, indices)
+  );
   ipcMain.handle('tasks:restart-unfinished', () => downloader.restartAllUnfinished());
   ipcMain.handle('tasks:remove', (_, { ids, deleteFiles }) =>
     downloader.removeTasks(
@@ -857,6 +860,14 @@ app.whenReady().then(() => {
   downloader.on('tasks-updated', (tasks) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('tasks:updated', tasks);
+    }
+  });
+
+  downloader.on('torrent-selection-required', (payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.webContents.send('torrent:select-files', payload);
     }
   });
 

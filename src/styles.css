@@ -1382,3 +1382,65 @@ body,
   color: #cbd5e1;
   font-weight: 600;
 }
+
+/* BitTorrent File Selection Modal */
+.torrent-select-modal {
+  width: min(720px, 90vw);
+  height: min(560px, 84vh);
+}
+
+.torrent-select-toolbar {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.torrent-file-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.torrent-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.torrent-file-row:hover {
+  background: var(--bg-hover);
+}
+
+.torrent-file-row.checked {
+  background: var(--accent-soft);
+  border-color: rgba(16, 185, 129, 0.25);
+}
+
+.torrent-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.torrent-file-size {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}

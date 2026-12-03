@@ -11,7 +11,9 @@ export type {
   ProxyPolicy,
   SystemMetrics,
   TaskItem,
-  TaskStatus
+  TaskStatus,
+  TorrentFileInfo,
+  TorrentSelectionPrompt
 } from '../electron/types';
 
 import type { OmniDlApi } from '../electron/preload';

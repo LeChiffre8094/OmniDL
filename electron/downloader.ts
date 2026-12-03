@@ -6,7 +6,7 @@ import fs from 'fs';
 import http from 'http';
 import https from 'https';
 import path from 'path';
-import { buildShortIndexOutArgs } from './bencode';
+import { buildShortIndexOutArgs, parseTorrentFileList } from './bencode';
 import { EngineManager } from './engines';
 import { discoverFilesterSubfolders, FilesterDiscoveryResult, probeBunkrAlbumHtml, probeGenericAlbumHtml, probePixeldrainFile, probePixeldrainList, runNativeFilesterFallback } from './filester';
 import { WarmWorkerPool } from './workerPool';
@@ -77,16 +77,15 @@ function parseAria2ProgressLine(
   line: string
 ): { downloaded?: number; total?: number; pct?: number; speed?: number; peers?: number } | null {
   // Example: [#2089b0 1234567B/9876543B(12%) CN:15 SD:4 DL:2345678B ETA:3s]
-  const m = line.match(
-    /(\d+)B\/(\d+)B\((\d+)%\).*?(?:CN:(\d+))?.*?DL:(\d+)B/i
-  );
+  const m = line.match(/(\d+)B\/(\d+)B\((\d+)%\).*?DL:(\d+)B/i);
   if (!m) return null;
+  const cnMatch = line.match(/CN:(\d+)/i);
   return {
     downloaded: parseInt(m[1], 10) || 0,
     total: parseInt(m[2], 10) || 0,
     pct: Math.min(99, parseInt(m[3], 10) || 0),
-    peers: m[4] ? parseInt(m[4], 10) : undefined,
-    speed: parseInt(m[5], 10) || 0
+    peers: cnMatch ? parseInt(cnMatch[1], 10) : undefined,
+    speed: parseInt(m[4], 10) || 0
   };
 }
 
@@ -709,6 +708,25 @@ export class DownloadManager extends EventEmitter {
     this.scheduleSave();
     this.emit('tasks-updated', tasks);
     setTimeout(() => this.pumpQueue(), 300);
+  }
+
+  public confirmTorrentSelection(taskId: string, indices: number[]): void {
+    const tasks = this.store.getTasks();
+    const task = tasks.find((t) => t.id === taskId);
+    if (!task) return;
+    const clean = Array.from(new Set(indices.filter((n) => Number.isInteger(n) && n > 0))).sort(
+      (a, b) => a - b
+    );
+    task.selectedFileIndices = clean;
+    task.torrentFileSelectionConfirmed = true;
+    task.totalFiles = clean.length;
+    task.currentFileName = undefined;
+    task.status = 'queued';
+    task.errorMessage = undefined;
+    this.appendLog(task, `已确认下载种子内 ${clean.length} 个文件（序号: ${clean.join(',')}）`);
+    this.scheduleSave();
+    this.emit('tasks-updated', tasks);
+    this.pumpQueue();
   }
 
   public retryTaskWithProxy(taskId: string, proxyOverride: ProxyPolicy): void {
@@ -1756,15 +1774,33 @@ export class DownloadManager extends EventEmitter {
       }
     }
 
-    // Stage 2: Parse .torrent file list & auto-generate --index-out for any path exceeding Windows MAX_PATH
+    // Stage 2: Parse .torrent file list; pause for user file-selection if not yet confirmed
     let indexOutArgs: string[] = [];
     if (targetInput.toLowerCase().endsWith('.torrent') && fs.existsSync(targetInput)) {
+      const parsedList = parseTorrentFileList(targetInput);
+      if (parsedList?.name && (!task.albumName || task.albumName === task.linkCode)) {
+        task.albumName = parsedList.name;
+        task.title = formatTaskDisplayTitle(task.siteName, parsedList.name, task.linkCode);
+      }
+
+      if (parsedList && parsedList.files.length >= 1 && !task.torrentFileSelectionConfirmed) {
+        this.cleanupActive(task.id, handle);
+        task.status = 'paused';
+        task.speedBytesPerSec = 0;
+        task.currentFileName = '等待选择下载文件...';
+        this.appendLog(task, `已解析种子文件清单（共 ${parsedList.files.length} 个文件），等待确认勾选...`);
+        this.scheduleSave();
+        this.emit('tasks-updated', this.store.getTasks());
+        this.emit('torrent-selection-required', {
+          taskId: task.id,
+          title: task.albumName || task.title,
+          files: parsedList.files
+        });
+        return;
+      }
+
       const shortened = buildShortIndexOutArgs(targetInput, task.outputDir, 230);
       indexOutArgs = shortened.indexOutArgs;
-      if (shortened.torrentName && (!task.albumName || task.albumName === task.linkCode)) {
-        task.albumName = shortened.torrentName;
-        task.title = formatTaskDisplayTitle(task.siteName, shortened.torrentName, task.linkCode);
-      }
       if (shortened.renamedCount > 0) {
         this.appendLog(
           task,
@@ -1778,11 +1814,14 @@ export class DownloadManager extends EventEmitter {
       task.outputDir,
       '--seed-time=0',
       '--enable-dht=true',
-      '--enable-dht6=false',
+      '--enable-dht6=true',
       `--dht-file-path=${dhtFile}`,
       '--enable-peer-exchange=true',
       '--bt-enable-lpd=true',
-      '--bt-max-peers=80',
+      '--bt-max-peers=120',
+      '--bt-request-peer-speed-limit=0',
+      '--peer-agent=qBittorrent/4.6.5',
+      '--peer-id-prefix=-qB4650-',
       '--bt-save-metadata=false',
       '--follow-torrent=true',
       '--continue=true',
@@ -1798,6 +1837,10 @@ export class DownloadManager extends EventEmitter {
       `--bt-tracker=${trackers}`,
       ...indexOutArgs
     ];
+
+    if (task.selectedFileIndices && task.selectedFileIndices.length > 0) {
+      args.push(`--select-file=${task.selectedFileIndices.join(',')}`);
+    }
 
     if (!isDirect && proxyPlan.proxyUrl) {
       args.push(`--all-proxy=${proxyPlan.proxyUrl}`);
@@ -1864,6 +1907,7 @@ export class DownloadManager extends EventEmitter {
 
       if (
         line.startsWith('***') ||
+        line.startsWith('FILE:') ||
         /^={5,}$/.test(line) ||
         /^-{5,}$/.test(line) ||
         /^\[#\w+\s+\d+B\/\d+B/.test(line)

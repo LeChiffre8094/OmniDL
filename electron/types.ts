@@ -179,6 +179,8 @@ export interface TaskItem {
   thumbnailPath?: string;
   cachedSubfolders?: CachedSubfolderTarget[];
   completedSubfolderUrls?: string[];
+  selectedFileIndices?: number[];
+  torrentFileSelectionConfirmed?: boolean;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -199,6 +201,18 @@ export interface EngineStatus {
   resolvedPath: string;
   source: 'portable' | 'bundled' | 'custom' | 'system' | 'missing';
   version: string;
+}
+
+export interface TorrentFileInfo {
+  index: number;
+  relPath: string;
+  length: number;
+}
+
+export interface TorrentSelectionPrompt {
+  taskId: string;
+  title: string;
+  files: TorrentFileInfo[];
 }
 
 export interface PreviewMediaFile {

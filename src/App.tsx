@@ -25,6 +25,7 @@ import { MediaPreviewModal } from './components/MediaPreviewModal';
 import { PreferencesModal } from './components/PreferencesModal';
 import { TaskCard } from './components/TaskCard';
 import { TaskInfoModal } from './components/TaskInfoModal';
+import { TorrentSelectModal } from './components/TorrentSelectModal';
 import {
   AppConfig,
   ColorTag,
@@ -33,7 +34,8 @@ import {
   formatSpeed,
   PreviewMediaFile,
   SystemMetrics,
-  TaskItem
+  TaskItem,
+  TorrentSelectionPrompt
 } from './types';
 
 const PRESET_COLORS: Record<'emerald' | 'ocean' | 'violet', string> = {
@@ -67,6 +69,7 @@ export default function App() {
     dir: string;
     files: PreviewMediaFile[];
   } | null>(null);
+  const [torrentPrompt, setTorrentPrompt] = useState<TorrentSelectionPrompt | null>(null);
   const lastSelectedIdRef = useRef<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; task: TaskItem } | null>(
     null
@@ -99,11 +102,15 @@ export default function App() {
       setGlobalRunning(m.globalRunning);
     });
     const offToast = window.omnidl.onToast((msg) => showToastMsg(msg));
+    const offTorrentSelect = window.omnidl.onTorrentSelectionRequired((payload) => {
+      setTorrentPrompt(payload);
+    });
 
     return () => {
       offTasks();
       offMetrics();
       offToast();
+      offTorrentSelect();
     };
   }, []);
 
@@ -767,10 +774,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.14 — 原生调度 gallery-dl / yt-dlp / aria2 / HTTP');
+                showToastMsg('OmniDL v0.15 — 原生调度 gallery-dl / yt-dlp / aria2 / HTTP');
               }}
             >
-              <span>关于 OmniDL v0.14</span>
+              <span>关于 OmniDL v0.15</span>
             </button>
           </div>
         )}
@@ -997,6 +1004,22 @@ export default function App() {
           dir={previewData.dir}
           files={previewData.files}
           onClose={() => setPreviewData(null)}
+        />
+      )}
+
+      {torrentPrompt && (
+        <TorrentSelectModal
+          prompt={torrentPrompt}
+          onConfirm={async (indices) => {
+            const taskId = torrentPrompt.taskId;
+            setTorrentPrompt(null);
+            await window.omnidl.confirmTorrentSelection(taskId, indices);
+          }}
+          onCancel={async () => {
+            const taskId = torrentPrompt.taskId;
+            setTorrentPrompt(null);
+            await window.omnidl.removeTasks([taskId], true);
+          }}
         />
       )}
 

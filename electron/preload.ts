@@ -6,7 +6,8 @@ import {
   PreviewMediaFile,
   ProxyPolicy,
   SystemMetrics,
-  TaskItem
+  TaskItem,
+  TorrentSelectionPrompt
 } from './types';
 
 const api = {
@@ -35,6 +36,8 @@ const api = {
   restartTask: (id: string): Promise<void> => ipcRenderer.invoke('tasks:restart', id),
   retryTaskWithProxy: (id: string, proxyOverride: ProxyPolicy): Promise<void> =>
     ipcRenderer.invoke('tasks:retry-with-proxy', { id, proxyOverride }),
+  confirmTorrentSelection: (id: string, indices: number[]): Promise<void> =>
+    ipcRenderer.invoke('tasks:confirm-torrent-selection', { id, indices }),
   restartAllUnfinished: (): Promise<void> => ipcRenderer.invoke('tasks:restart-unfinished'),
   removeTasks: (ids: string[], deleteFiles: boolean): Promise<void> =>
     ipcRenderer.invoke('tasks:remove', { ids, deleteFiles }),
@@ -101,6 +104,12 @@ const api = {
     const listener = (_: unknown, msg: string) => cb(msg);
     ipcRenderer.on('ui:toast', listener);
     return () => ipcRenderer.removeListener('ui:toast', listener);
+  },
+
+  onTorrentSelectionRequired: (cb: (payload: TorrentSelectionPrompt) => void) => {
+    const listener = (_: unknown, payload: TorrentSelectionPrompt) => cb(payload);
+    ipcRenderer.on('torrent:select-files', listener);
+    return () => ipcRenderer.removeListener('torrent:select-files', listener);
   }
 };
 
