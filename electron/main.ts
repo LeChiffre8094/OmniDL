@@ -20,7 +20,8 @@ import { DownloadManager } from './downloader';
 import { EngineManager } from './engines';
 import { WarmWorkerPool } from './workerPool';
 import { StoreManager } from './store';
-import { AppConfig, SystemMetrics } from './types';
+import crypto from 'crypto';
+import { AppConfig, PreviewMediaFile, SystemMetrics } from './types';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -33,7 +34,154 @@ let metricsTimer: NodeJS.Timeout | null = null;
 let lastClipboardText = '';
 let sleepBlockerId: number | null = null;
 let apiServer: http.Server | null = null;
+let mediaServer: http.Server | null = null;
+let mediaServerPort = 0;
+const mediaToken = crypto.randomBytes(16).toString('hex');
 let isQuitting = false;
+
+const PREVIEW_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif']);
+const PREVIEW_VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.mkv', '.avi', '.ts', '.flv']);
+
+function getMediaMime(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  const map: Record<string, string> = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.bmp': 'image/bmp',
+    '.avif': 'image/avif',
+    '.mp4': 'video/mp4',
+    '.m4v': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mov': 'video/quicktime',
+    '.mkv': 'video/x-matroska',
+    '.avi': 'video/x-msvideo',
+    '.ts': 'video/mp2t',
+    '.flv': 'video/x-flv'
+  };
+  return map[ext] || 'application/octet-stream';
+}
+
+function startLocalMediaServer(): void {
+  if (mediaServer) return;
+  mediaServer = http.createServer((req, res) => {
+    try {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      if (reqUrl.pathname !== '/media' || reqUrl.searchParams.get('token') !== mediaToken) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+      const filePath = reqUrl.searchParams.get('file') || '';
+      const resolvedFile = path.resolve(filePath);
+      const tasks = downloader ? downloader.getTasks() : [];
+      const allowed = tasks.some((t) => {
+        if (!t.outputDir) return false;
+        const base = path.resolve(t.outputDir);
+        return resolvedFile === base || resolvedFile.startsWith(base + path.sep);
+      });
+      if (!allowed || !fs.existsSync(resolvedFile) || !fs.statSync(resolvedFile).isFile()) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+
+      const stat = fs.statSync(resolvedFile);
+      const total = stat.size;
+      const mime = getMediaMime(resolvedFile);
+      const range = req.headers.range;
+
+      if (range) {
+        const m = range.match(/bytes=(\d*)-(\d*)/);
+        const start = m && m[1] ? parseInt(m[1], 10) : 0;
+        const end = m && m[2] ? Math.min(total - 1, parseInt(m[2], 10)) : total - 1;
+        if (start >= total || start > end) {
+          res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+          res.end();
+          return;
+        }
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': end - start + 1,
+          'Content-Type': mime
+        });
+        fs.createReadStream(resolvedFile, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': total,
+          'Content-Type': mime
+        });
+        fs.createReadStream(resolvedFile).pipe(res);
+      }
+    } catch {
+      res.writeHead(500);
+      res.end('Internal error');
+    }
+  });
+  mediaServer.listen(0, '127.0.0.1', () => {
+    const addr = mediaServer?.address();
+    if (addr && typeof addr === 'object') {
+      mediaServerPort = addr.port;
+    }
+  });
+}
+
+function collectPreviewMedia(dir: string): PreviewMediaFile[] {
+  if (!dir || !fs.existsSync(dir)) return [];
+  const results: PreviewMediaFile[] = [];
+  const walk = (cur: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        if (
+          entry.name.endsWith('.part') ||
+          entry.name.endsWith('.ytdl') ||
+          entry.name.startsWith('.omnidl-archive')
+        ) {
+          continue;
+        }
+        const ext = path.extname(entry.name).toLowerCase();
+        const kind = PREVIEW_VIDEO_EXTS.has(ext)
+          ? 'video'
+          : PREVIEW_IMAGE_EXTS.has(ext)
+          ? 'image'
+          : null;
+        if (!kind) continue;
+        try {
+          const st = fs.statSync(full);
+          if (st.size <= 0) continue;
+          const streamUrl = `http://127.0.0.1:${mediaServerPort}/media?token=${mediaToken}&file=${encodeURIComponent(
+            full
+          )}`;
+          results.push({
+            name: path.relative(dir, full),
+            path: full,
+            kind,
+            streamUrl,
+            size: st.size
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+  walk(dir);
+  results.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  return results;
+}
 
 function createTrayIcon() {
   const candidates = [
@@ -378,6 +526,23 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('shell:open-external', (_, url: string) => shell.openExternal(url));
+  ipcMain.handle('shell:open-file-external', async (_, filePath: string) => {
+    if (filePath && fs.existsSync(filePath)) {
+      await shell.openPath(filePath);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('preview:get-files', (_, taskId: string) => {
+    const task = downloader.getTasks().find((t) => t.id === taskId);
+    if (!task) return { title: '', dir: '', files: [] as PreviewMediaFile[] };
+    return {
+      title: task.albumName || task.title,
+      dir: task.outputDir,
+      files: collectPreviewMedia(task.outputDir)
+    };
+  });
 
   ipcMain.handle('shell:preview-task', async (_, taskId: string) => {
     const task = downloader.getTasks().find((t) => t.id === taskId);
@@ -507,6 +672,7 @@ app.whenReady().then(() => {
     }
   });
 
+  startLocalMediaServer();
   registerIpc();
   setupTray();
   createWindow();
@@ -523,6 +689,7 @@ app.on('before-quit', () => {
   if (clipboardTimer) clearInterval(clipboardTimer);
   if (metricsTimer) clearInterval(metricsTimer);
   if (apiServer) apiServer.close();
+  if (mediaServer) mediaServer.close();
   globalShortcut.unregisterAll();
   downloader?.shutdown();
   workerPool?.shutdownAll();

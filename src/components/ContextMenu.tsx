@@ -26,12 +26,22 @@ interface Props {
   x: number;
   y: number;
   task: TaskItem;
+  selectedCount: number;
   groups: string[];
   onClose: () => void;
   onAction: (action: string, payload?: any) => void;
 }
 
-export const ContextMenu: React.FC<Props> = ({ x, y, task, groups, onClose, onAction }) => {
+export const ContextMenu: React.FC<Props> = ({
+  x,
+  y,
+  task,
+  selectedCount,
+  groups,
+  onClose,
+  onAction
+}) => {
+  const countSuffix = selectedCount > 1 ? ` (${selectedCount})` : '';
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({
     left: Math.max(8, Math.min(x, window.innerWidth - 260)),
@@ -76,10 +86,10 @@ export const ContextMenu: React.FC<Props> = ({ x, y, task, groups, onClose, onAc
         <button className="icon-btn" title="打开文件夹" onClick={() => trigger('open-folder')}>
           <FolderOpen size={16} />
         </button>
-        <button className="icon-btn" title="删除文件" onClick={() => trigger('delete-files')}>
+        <button className="icon-btn" title={`删除文件${countSuffix}`} onClick={() => trigger('delete-files')}>
           <Trash2 size={16} />
         </button>
-        <button className="icon-btn" title="仅移出列表" onClick={() => trigger('remove-only')}>
+        <button className="icon-btn" title={`仅移出列表${countSuffix}`} onClick={() => trigger('remove-only')}>
           <X size={16} />
         </button>
       </div>
@@ -96,23 +106,30 @@ export const ContextMenu: React.FC<Props> = ({ x, y, task, groups, onClose, onAc
       <div className="menu-sep" />
 
       <button className="menu-item" onClick={() => trigger('copy-url')}>
-        <span className="menu-item-left"><Copy size={14} /> 复制链接地址 (C)</span>
+        <span className="menu-item-left"><Copy size={14} /> 复制链接地址{countSuffix} (C)</span>
         <span className="menu-shortcut">Ctrl+C</span>
       </button>
 
       <div className="menu-sep" />
 
       <button className="menu-item" onClick={() => trigger('restart')}>
-        <span className="menu-item-left"><RotateCcw size={14} /> 重新开始 (S)</span>
+        <span className="menu-item-left"><RotateCcw size={14} /> 重新开始{countSuffix} (S)</span>
       </button>
       <button className="menu-item" onClick={() => trigger('retry-proxy')}>
-        <span className="menu-item-left"><Globe size={14} /> 使用代理重试</span>
+        <span className="menu-item-left"><Globe size={14} /> 使用代理重试{countSuffix}</span>
       </button>
       <button className="menu-item" onClick={() => trigger('retry-direct')}>
-        <span className="menu-item-left"><Wifi size={14} /> 使用直连重试</span>
+        <span className="menu-item-left"><Wifi size={14} /> 使用直连重试{countSuffix}</span>
       </button>
       <button className="menu-item" onClick={() => trigger('restart-unfinished')}>
         <span className="menu-item-left"><RotateCcw size={14} /> 重新开始所有未完成的任务</span>
+      </button>
+      <button className="menu-item" onClick={() => trigger('delete-files')}>
+        <span className="menu-item-left"><Trash2 size={14} /> 删除任务及本地文件{countSuffix}</span>
+        <span className="menu-shortcut">Del</span>
+      </button>
+      <button className="menu-item" onClick={() => trigger('remove-only')}>
+        <span className="menu-item-left"><X size={14} /> 仅从列表移出{countSuffix}</span>
       </button>
       <button className="menu-item" onClick={() => trigger('clear-completed')}>
         <span className="menu-item-left"><X size={14} /> 删除所有已完成的任务</span>

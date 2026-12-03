@@ -199,6 +199,14 @@ export interface EngineStatus {
   version: string;
 }
 
+export interface PreviewMediaFile {
+  name: string;
+  path: string;
+  kind: 'image' | 'video';
+  streamUrl: string;
+  size: number;
+}
+
 export interface SystemMetrics {
   rssMB: number;
   heapUsedMB: number;

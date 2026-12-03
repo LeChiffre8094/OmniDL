@@ -91,6 +91,7 @@ function isUsableAlbumTitle(candidate: string, siteName: string, linkCode: strin
     lower.includes('just a moment') ||
     lower.includes('attention required') ||
     lower.includes('access denied') ||
+    lower.includes('cloud storage made simple') ||
     lower.includes('404') ||
     lower.includes('cloudflare')
   ) {

@@ -1,5 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { AppConfig, EngineStatus, EngineType, ProxyPolicy, SystemMetrics, TaskItem } from './types';
+import {
+  AppConfig,
+  EngineStatus,
+  EngineType,
+  PreviewMediaFile,
+  ProxyPolicy,
+  SystemMetrics,
+  TaskItem
+} from './types';
 
 const api = {
   getInitialState: (): Promise<{
@@ -42,6 +50,12 @@ const api = {
 
   openFolder: (dirPath: string): Promise<void> => ipcRenderer.invoke('shell:open-folder', dirPath),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke('shell:open-external', url),
+  openFileExternal: (filePath: string): Promise<boolean> =>
+    ipcRenderer.invoke('shell:open-file-external', filePath),
+  getPreviewFiles: (
+    taskId: string
+  ): Promise<{ title: string; dir: string; files: PreviewMediaFile[] }> =>
+    ipcRenderer.invoke('preview:get-files', taskId),
   previewTask: (taskId: string): Promise<boolean> => ipcRenderer.invoke('shell:preview-task', taskId),
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('clipboard:write', text),
   readClipboard: (): Promise<string> => ipcRenderer.invoke('clipboard:read'),

@@ -21,6 +21,7 @@ import {
   X
 } from 'lucide-react';
 import { ContextMenu } from './components/ContextMenu';
+import { MediaPreviewModal } from './components/MediaPreviewModal';
 import { PreferencesModal } from './components/PreferencesModal';
 import { TaskCard } from './components/TaskCard';
 import { TaskInfoModal } from './components/TaskInfoModal';
@@ -30,6 +31,7 @@ import {
   EngineStatus,
   EngineType,
   formatSpeed,
+  PreviewMediaFile,
   SystemMetrics,
   TaskItem
 } from './types';
@@ -60,6 +62,12 @@ export default function App() {
   const [openMenu, setOpenMenu] = useState<'' | 'task' | 'tools' | 'options' | 'help'>('');
   const [showPrefs, setShowPrefs] = useState(false);
   const [infoTaskId, setInfoTaskId] = useState<string | null>(null);
+  const [previewData, setPreviewData] = useState<{
+    title: string;
+    dir: string;
+    files: PreviewMediaFile[];
+  } | null>(null);
+  const lastSelectedIdRef = useRef<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; task: TaskItem } | null>(
     null
   );
@@ -176,10 +184,19 @@ export default function App() {
     await window.omnidl.setGlobalRunning(next);
   };
 
+  const openTaskPreview = async (taskId: string) => {
+    const data = await window.omnidl.getPreviewFiles(taskId);
+    setPreviewData(data);
+  };
+
   const handleContextAction = async (task: TaskItem, action: string, payload?: any) => {
+    const targetIds =
+      selectedIds.includes(task.id) && selectedIds.length > 0 ? selectedIds : [task.id];
+    const targetTasks = tasks.filter((t) => targetIds.includes(t.id));
+
     switch (action) {
       case 'preview':
-        await window.omnidl.previewTask(task.id);
+        await openTaskPreview(task.id);
         break;
       case 'open-folder':
         await window.omnidl.openFolder(task.outputDir);
@@ -187,20 +204,32 @@ export default function App() {
       case 'open-browser':
         await window.omnidl.openExternal(task.url);
         break;
-      case 'copy-url':
-        await window.omnidl.copyText(task.url);
-        showToastMsg('已复制链接地址');
+      case 'copy-url': {
+        const urls = targetTasks.map((t) => t.url).join('\n');
+        await window.omnidl.copyText(urls || task.url);
+        showToastMsg(
+          targetIds.length > 1 ? `已复制 ${targetIds.length} 条链接地址` : '已复制链接地址'
+        );
         break;
+      }
       case 'restart':
-        await window.omnidl.restartTask(task.id);
+        await Promise.all(targetIds.map((id) => window.omnidl.restartTask(id)));
         break;
       case 'retry-proxy':
-        await window.omnidl.retryTaskWithProxy(task.id, 'proxy');
-        showToastMsg('已切换为代理模式并重新开始');
+        await Promise.all(targetIds.map((id) => window.omnidl.retryTaskWithProxy(id, 'proxy')));
+        showToastMsg(
+          targetIds.length > 1
+            ? `已将 ${targetIds.length} 个任务切换为代理模式并重新开始`
+            : '已切换为代理模式并重新开始'
+        );
         break;
       case 'retry-direct':
-        await window.omnidl.retryTaskWithProxy(task.id, 'direct');
-        showToastMsg('已切换为直连模式并重新开始');
+        await Promise.all(targetIds.map((id) => window.omnidl.retryTaskWithProxy(id, 'direct')));
+        showToastMsg(
+          targetIds.length > 1
+            ? `已将 ${targetIds.length} 个任务切换为直连模式并重新开始`
+            : '已切换为直连模式并重新开始'
+        );
         break;
       case 'restart-unfinished':
         await window.omnidl.restartAllUnfinished();
@@ -209,16 +238,32 @@ export default function App() {
         await window.omnidl.clearCompleted();
         break;
       case 'mark-done':
-        await window.omnidl.updateTaskMeta(task.id, { status: 'completed', progress: 100 });
+        await Promise.all(
+          targetIds.map((id) =>
+            window.omnidl.updateTaskMeta(id, { status: 'completed', progress: 100 })
+          )
+        );
         break;
-      case 'toggle-lock':
-        await window.omnidl.updateTaskMeta(task.id, { locked: !task.locked });
+      case 'toggle-lock': {
+        const nextLocked = !task.locked;
+        await Promise.all(
+          targetIds.map((id) => window.omnidl.updateTaskMeta(id, { locked: nextLocked }))
+        );
         break;
-      case 'toggle-pin':
-        await window.omnidl.updateTaskMeta(task.id, { pinned: !task.pinned });
+      }
+      case 'toggle-pin': {
+        const nextPinned = !task.pinned;
+        await Promise.all(
+          targetIds.map((id) => window.omnidl.updateTaskMeta(id, { pinned: nextPinned }))
+        );
         break;
+      }
       case 'set-color':
-        await window.omnidl.updateTaskMeta(task.id, { colorTag: payload as ColorTag });
+        await Promise.all(
+          targetIds.map((id) =>
+            window.omnidl.updateTaskMeta(id, { colorTag: payload as ColorTag })
+          )
+        );
         break;
       case 'edit-title': {
         const nextTitle = window.prompt('修改任务标题', task.title);
@@ -230,27 +275,35 @@ export default function App() {
       case 'edit-note': {
         const nextNote = window.prompt('编辑任务注释', task.note || '');
         if (nextNote !== null) {
-          await window.omnidl.updateTaskMeta(task.id, { note: nextNote });
+          await Promise.all(
+            targetIds.map((id) => window.omnidl.updateTaskMeta(id, { note: nextNote }))
+          );
         }
         break;
       }
       case 'move-group': {
         const nextGroup = window.prompt('输入目标分组名（留空移回默认）', task.group || '');
         if (nextGroup !== null) {
-          await window.omnidl.updateTaskMeta(task.id, { group: nextGroup.trim() });
+          await Promise.all(
+            targetIds.map((id) => window.omnidl.updateTaskMeta(id, { group: nextGroup.trim() }))
+          );
         }
         break;
       }
-      case 'delete-files':
-        if (
-          config?.advanced.deleteWithoutConfirm ||
-          window.confirm(`确定删除任务「${task.title}」及其本地文件吗？`)
-        ) {
-          await window.omnidl.removeTasks([task.id], true);
+      case 'delete-files': {
+        const msg =
+          targetIds.length > 1
+            ? `确定删除选中的 ${targetIds.length} 个任务及其本地文件吗？`
+            : `确定删除任务「${task.title}」及其本地文件吗？`;
+        if (config?.advanced.deleteWithoutConfirm || window.confirm(msg)) {
+          await window.omnidl.removeTasks(targetIds, true);
+          setSelectedIds((prev) => prev.filter((id) => !targetIds.includes(id)));
         }
         break;
+      }
       case 'remove-only':
-        await window.omnidl.removeTasks([task.id], false);
+        await window.omnidl.removeTasks(targetIds, false);
+        setSelectedIds((prev) => prev.filter((id) => !targetIds.includes(id)));
         break;
       case 'info':
         setInfoTaskId(task.id);
@@ -284,6 +337,25 @@ export default function App() {
         updateConfig({
           appearance: { ...config.appearance, hideThumbnails: !config.appearance.hideThumbnails }
         });
+      } else if (e.ctrlKey && e.key.toLowerCase() === 'a') {
+        const tag = (document.activeElement?.tagName || '').toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && visibleTasks.length > 0) {
+          e.preventDefault();
+          setSelectedIds(visibleTasks.map((t) => t.id));
+        }
+      } else if (e.key === 'Delete' && selectedIds.length > 0 && !showPrefs && !infoTaskId && !previewData) {
+        const tag = (document.activeElement?.tagName || '').toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea') {
+          e.preventDefault();
+          const msg =
+            selectedIds.length > 1
+              ? `确定删除选中的 ${selectedIds.length} 个任务及其本地文件吗？`
+              : '确定删除当前选中任务及其本地文件吗？';
+          if (config?.advanced.deleteWithoutConfirm || window.confirm(msg)) {
+            window.omnidl.removeTasks(selectedIds, true);
+            setSelectedIds([]);
+          }
+        }
       } else if (e.ctrlKey && e.key.toLowerCase() === 'r' && visibleTasks.length > 0) {
         e.preventDefault();
         const pick = visibleTasks[Math.floor(Math.random() * visibleTasks.length)];
@@ -297,7 +369,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [config, visibleTasks]);
+  }, [config, visibleTasks, selectedIds, showPrefs, infoTaskId, previewData]);
 
   const infoTask = useMemo(
     () => tasks.find((t) => t.id === infoTaskId) || null,
@@ -653,10 +725,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.08 — 原生调度 gallery-dl / yt-dlp / HTTP');
+                showToastMsg('OmniDL v0.09 — 原生调度 gallery-dl / yt-dlp / HTTP');
               }}
             >
-              <span>关于 OmniDL v0.08</span>
+              <span>关于 OmniDL v0.09</span>
             </button>
           </div>
         )}
@@ -764,19 +836,36 @@ export default function App() {
               hideThumbnails={config.appearance.hideThumbnails}
               thumbnailSize={config.appearance.thumbnailSize}
               onSelect={(e) => {
+                if (e.shiftKey && lastSelectedIdRef.current) {
+                  const anchorIdx = visibleTasks.findIndex((t) => t.id === lastSelectedIdRef.current);
+                  const curIdx = visibleTasks.findIndex((t) => t.id === task.id);
+                  if (anchorIdx >= 0 && curIdx >= 0) {
+                    const [start, end] = anchorIdx < curIdx ? [anchorIdx, curIdx] : [curIdx, anchorIdx];
+                    const rangeIds = visibleTasks.slice(start, end + 1).map((t) => t.id);
+                    setSelectedIds((prev) =>
+                      e.ctrlKey ? Array.from(new Set([...prev, ...rangeIds])) : rangeIds
+                    );
+                    return;
+                  }
+                }
                 if (e.ctrlKey) {
                   setSelectedIds((prev) =>
                     prev.includes(task.id)
                       ? prev.filter((id) => id !== task.id)
                       : [...prev, task.id]
                   );
+                  lastSelectedIdRef.current = task.id;
                 } else {
                   setSelectedIds([task.id]);
+                  lastSelectedIdRef.current = task.id;
                 }
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
-                setSelectedIds([task.id]);
+                if (!selectedIds.includes(task.id)) {
+                  setSelectedIds([task.id]);
+                  lastSelectedIdRef.current = task.id;
+                }
                 setContextMenu({ x: e.clientX, y: e.clientY, task });
               }}
               onPauseResume={() => {
@@ -786,7 +875,7 @@ export default function App() {
                   window.omnidl.resumeTask(task.id);
                 }
               }}
-              onPreview={() => window.omnidl.previewTask(task.id)}
+              onPreview={() => openTaskPreview(task.id)}
               onOpenFolder={() => window.omnidl.openFolder(task.outputDir)}
               onDeleteFiles={() => handleContextAction(task, 'delete-files')}
               onRestart={() => window.omnidl.restartTask(task.id)}
@@ -852,9 +941,19 @@ export default function App() {
           x={contextMenu.x}
           y={contextMenu.y}
           task={contextMenu.task}
+          selectedCount={selectedIds.includes(contextMenu.task.id) ? selectedIds.length : 1}
           groups={groups}
           onClose={() => setContextMenu(null)}
           onAction={(action, payload) => handleContextAction(contextMenu.task, action, payload)}
+        />
+      )}
+
+      {previewData && (
+        <MediaPreviewModal
+          title={previewData.title}
+          dir={previewData.dir}
+          files={previewData.files}
+          onClose={() => setPreviewData(null)}
         />
       )}
 

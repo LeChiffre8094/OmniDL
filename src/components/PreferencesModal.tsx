@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Archive,
   CheckCircle2,
@@ -61,6 +61,101 @@ const NAV_SITES: Array<{ id: TabId; label: string; badge: string; color: string 
   { id: 'twitter', label: 'Twitter / X', badge: 'X', color: '#111827' }
 ];
 
+const DEFAULT_BUILTIN_ROUTES: CustomRouteRule[] = [
+  {
+    id: 'route-bunkr',
+    name: 'Bunkr 网盘整文件夹',
+    domainPattern: 'bunkr.,bunkrr.,bunkr-albums.,balbums.',
+    engine: 'gallery-dl',
+    proxyPolicy: 'global',
+    extraArgs: '-o extractor.bunkr.tlds=true -o domain=bunkr.cr',
+    enabled: true
+  },
+  {
+    id: 'route-filester',
+    name: 'Filester 网盘',
+    domainPattern: 'filester.',
+    engine: 'gallery-dl',
+    proxyPolicy: 'global',
+    extraArgs: '',
+    enabled: true
+  },
+  {
+    id: 'route-gofile',
+    name: 'GoFile 网盘整文件夹',
+    domainPattern: 'gofile.io',
+    engine: 'gallery-dl',
+    proxyPolicy: 'global',
+    extraArgs: '-o extractor.gofile.recursive=true',
+    enabled: true
+  },
+  {
+    id: 'route-pixeldrain',
+    name: 'Pixeldrain 网盘',
+    domainPattern: 'pixeldrain.,pixeldra.in',
+    engine: 'gallery-dl',
+    proxyPolicy: 'global',
+    extraArgs: '',
+    enabled: true
+  },
+  {
+    id: 'route-cyberdrop',
+    name: 'Cyberdrop 网盘',
+    domainPattern: 'cyberdrop.',
+    engine: 'gallery-dl',
+    proxyPolicy: 'global',
+    extraArgs: '',
+    enabled: true
+  },
+  {
+    id: 'route-cyberfile',
+    name: 'CyberFile 网盘',
+    domainPattern: 'cyberfile.',
+    engine: 'gallery-dl',
+    proxyPolicy: 'global',
+    extraArgs: '',
+    enabled: true
+  },
+  {
+    id: 'route-goonbox',
+    name: 'GoonBox / JPG5 图床',
+    domainPattern: 'goonbox.,jpg5.,jpg6.,jpg7.,host.church,jpeg.pet,cuckcapital.cr',
+    engine: 'gallery-dl',
+    proxyPolicy: 'global',
+    extraArgs: '',
+    enabled: true
+  },
+  {
+    id: 'route-saint',
+    name: 'TurboVid / Saint 视频',
+    domainPattern: 'turbo.cr,turbovid.cr,saint2.,saint.',
+    engine: 'gallery-dl',
+    proxyPolicy: 'global',
+    extraArgs: '',
+    enabled: true
+  },
+  {
+    id: 'route-buzzheavier',
+    name: 'BuzzHeavier / FileDitch',
+    domainPattern: 'buzzheavier.,bzzhr.,fuckingfast.,fileditch,theditch.st',
+    engine: 'gallery-dl',
+    proxyPolicy: 'global',
+    extraArgs: '',
+    enabled: true
+  },
+  {
+    id: 'route-youtube',
+    name: 'YouTube 视频',
+    domainPattern: 'youtube.com,youtu.be',
+    engine: 'yt-dlp',
+    proxyPolicy: 'global',
+    extraArgs: '',
+    enabled: true
+  }
+];
+
+const BUILTIN_ROUTE_IDS = new Set(DEFAULT_BUILTIN_ROUTES.map((r) => r.id));
+
 export const PreferencesModal: React.FC<Props> = ({
   config,
   engines,
@@ -74,6 +169,7 @@ export const PreferencesModal: React.FC<Props> = ({
   const [checkingIp, setCheckingIp] = useState(false);
   const [cookiesText, setCookiesText] = useState<string | null>(null);
   const [newCompTarget, setNewCompTarget] = useState('');
+  const routesEndRef = useRef<HTMLDivElement>(null);
 
   const updateSection = <K extends keyof AppConfig>(section: K, patch: Partial<AppConfig[K]>) => {
     onChange({
@@ -128,7 +224,25 @@ export const PreferencesModal: React.FC<Props> = ({
       }
     ];
     updateSection('engines', { customRoutes: next });
+    setTimeout(() => routesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }), 50);
   };
+
+  const handleResetDefaultRoutes = () => {
+    if (!window.confirm('确定将内置 10 项网盘路由恢复为默认参数吗？（你自行新增的路由会保留）')) {
+      return;
+    }
+    const customOnly = config.engines.customRoutes.filter((r) => !BUILTIN_ROUTE_IDS.has(r.id));
+    updateSection('engines', {
+      customRoutes: [...DEFAULT_BUILTIN_ROUTES.map((r) => ({ ...r })), ...customOnly]
+    });
+  };
+
+  const globalProxyTag =
+    config.network.proxyMode === 'direct'
+      ? '直连'
+      : config.network.proxyMode === 'custom'
+      ? '自定义'
+      : '系统';
 
   const tabTitle =
     NAV_MAIN.find((n) => n.id === tab)?.label ||
@@ -780,110 +894,113 @@ export const PreferencesModal: React.FC<Props> = ({
                 <div className="pref-group">
                   <div className="pref-row">
                     <span className="pref-group-title">自定义域名路由与 CLI 插件参数</span>
+                    <button className="btn" onClick={handleResetDefaultRoutes}>
+                      <RefreshCw size={14} /> 恢复默认参数
+                    </button>
+                  </div>
+                  {config.engines.customRoutes.map((route) => {
+                    const isBuiltin = BUILTIN_ROUTE_IDS.has(route.id);
+                    return (
+                      <div key={route.id} className="route-rule-card">
+                        <div className="route-rule-row">
+                          <input
+                            className="pref-input route-name-input"
+                            value={route.name}
+                            readOnly={isBuiltin}
+                            title={isBuiltin ? '内置固定规则名称' : '规则名称'}
+                            onChange={(e) =>
+                              updateSection('engines', {
+                                customRoutes: config.engines.customRoutes.map((r) =>
+                                  r.id === route.id ? { ...r, name: e.target.value } : r
+                                )
+                              })
+                            }
+                          />
+                          <input
+                            className="pref-input route-domain-input"
+                            placeholder="域名关键字（逗号分隔）"
+                            value={route.domainPattern}
+                            onChange={(e) =>
+                              updateSection('engines', {
+                                customRoutes: config.engines.customRoutes.map((r) =>
+                                  r.id === route.id ? { ...r, domainPattern: e.target.value } : r
+                                )
+                              })
+                            }
+                          />
+                          <select
+                            className="pref-select route-engine-select"
+                            value={route.engine}
+                            onChange={(e) =>
+                              updateSection('engines', {
+                                customRoutes: config.engines.customRoutes.map((r) =>
+                                  r.id === route.id
+                                    ? { ...r, engine: e.target.value as EngineType }
+                                    : r
+                                )
+                              })
+                            }
+                          >
+                            <option value="gallery-dl">gallery-dl</option>
+                            <option value="yt-dlp">yt-dlp</option>
+                            <option value="http">HTTP 直连</option>
+                          </select>
+                          <select
+                            className="pref-select route-proxy-select"
+                            title="该网盘规则的网络分流策略（默认跟随「网络」页设置）"
+                            value={route.proxyPolicy || 'global'}
+                            onChange={(e) =>
+                              updateSection('engines', {
+                                customRoutes: config.engines.customRoutes.map((r) =>
+                                  r.id === route.id
+                                    ? { ...r, proxyPolicy: e.target.value as ProxyPolicy }
+                                    : r
+                                )
+                              })
+                            }
+                          >
+                            <option value="global">跟随网络设置 ({globalProxyTag})</option>
+                            <option value="direct">强制直连</option>
+                            <option value="proxy">强制走代理</option>
+                          </select>
+                          {!isBuiltin && (
+                            <button
+                              className="icon-btn"
+                              style={{ flexShrink: 0 }}
+                              title="删除自定义规则"
+                              onClick={() =>
+                                updateSection('engines', {
+                                  customRoutes: config.engines.customRoutes.filter(
+                                    (r) => r.id !== route.id
+                                  )
+                                })
+                              }
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          className="pref-input"
+                          style={{ width: '100%', minWidth: 0 }}
+                          placeholder="附加命令行参数（可选，例如 --sleep-request 1）"
+                          value={route.extraArgs}
+                          onChange={(e) =>
+                            updateSection('engines', {
+                              customRoutes: config.engines.customRoutes.map((r) =>
+                                r.id === route.id ? { ...r, extraArgs: e.target.value } : r
+                              )
+                            })
+                          }
+                        />
+                      </div>
+                    );
+                  })}
+                  <div ref={routesEndRef} style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 4 }}>
                     <button className="btn btn-primary" onClick={handleAddCustomRoute}>
                       <Plus size={14} /> 新增路由
                     </button>
                   </div>
-                  {config.engines.customRoutes.map((route) => (
-                    <div
-                      key={route.id}
-                      style={{
-                        padding: 10,
-                        borderRadius: 8,
-                        border: '1px solid var(--border)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 8
-                      }}
-                    >
-                      <div className="pref-row">
-                        <input
-                          className="pref-input"
-                          style={{ width: 170 }}
-                          value={route.name}
-                          onChange={(e) =>
-                            updateSection('engines', {
-                              customRoutes: config.engines.customRoutes.map((r) =>
-                                r.id === route.id ? { ...r, name: e.target.value } : r
-                              )
-                            })
-                          }
-                        />
-                        <input
-                          className="pref-input"
-                          style={{ flex: 1 }}
-                          placeholder="域名关键字（逗号分隔）"
-                          value={route.domainPattern}
-                          onChange={(e) =>
-                            updateSection('engines', {
-                              customRoutes: config.engines.customRoutes.map((r) =>
-                                r.id === route.id ? { ...r, domainPattern: e.target.value } : r
-                              )
-                            })
-                          }
-                        />
-                        <select
-                          className="pref-select"
-                          value={route.engine}
-                          onChange={(e) =>
-                            updateSection('engines', {
-                              customRoutes: config.engines.customRoutes.map((r) =>
-                                r.id === route.id
-                                  ? { ...r, engine: e.target.value as EngineType }
-                                  : r
-                              )
-                            })
-                          }
-                        >
-                          <option value="gallery-dl">gallery-dl</option>
-                          <option value="yt-dlp">yt-dlp</option>
-                          <option value="http">HTTP 直连</option>
-                        </select>
-                        <select
-                          className="pref-select"
-                          title="该网盘规则的代理分流策略"
-                          value={route.proxyPolicy || 'global'}
-                          onChange={(e) =>
-                            updateSection('engines', {
-                              customRoutes: config.engines.customRoutes.map((r) =>
-                                r.id === route.id
-                                  ? { ...r, proxyPolicy: e.target.value as ProxyPolicy }
-                                  : r
-                              )
-                            })
-                          }
-                        >
-                          <option value="global">跟随全局代理</option>
-                          <option value="direct">强制直连</option>
-                          <option value="proxy">强制走代理</option>
-                        </select>
-                        <button
-                          className="icon-btn"
-                          onClick={() =>
-                            updateSection('engines', {
-                              customRoutes: config.engines.customRoutes.filter(
-                                (r) => r.id !== route.id
-                              )
-                            })
-                          }
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                      <input
-                        className="pref-input"
-                        placeholder="附加命令行参数（可选，例如 --sleep-request 1）"
-                        value={route.extraArgs}
-                        onChange={(e) =>
-                          updateSection('engines', {
-                            customRoutes: config.engines.customRoutes.map((r) =>
-                              r.id === route.id ? { ...r, extraArgs: e.target.value } : r
-                            )
-                          })
-                        }
-                      />
-                    </div>
-                  ))}
                 </div>
               </>
             )}

@@ -7,6 +7,7 @@ export type {
   CustomRouteRule,
   EngineStatus,
   EngineType,
+  PreviewMediaFile,
   ProxyPolicy,
   SystemMetrics,
   TaskItem,

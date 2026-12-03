@@ -807,7 +807,11 @@ export class DownloadManager extends EventEmitter {
 
     if (hasCachedSubs) {
       this.appendLog(task, `复用已缓存的 ${filesterInfo.subfolders.length} 个子目录，跳过重复解析...`);
-    } else if (task.albumName && task.totalFiles > 0) {
+    } else if (
+      task.albumName &&
+      !/cloud storage made simple/i.test(task.albumName) &&
+      task.totalFiles > 0
+    ) {
       this.appendLog(task, '复用已缓存合集元数据，直接继续下载...');
     } else {
       this.appendLog(task, '正在并行高速探测网盘合集名称与文件数量...');
@@ -840,9 +844,10 @@ export class DownloadManager extends EventEmitter {
 
       // Only invoke gallery-dl -j if not a fast-native site OR native probe couldn't get title/count
       if (!fastNativeSite || (!probed.albumName && !probed.totalFiles)) {
+        const skipGenericHtml = fastNativeSite || task.siteName === 'gofile';
         const [gdlProbed, genericHtml] = await Promise.all([
           this.probeGalleryMetadata(resolved, [...commonArgs, ...extraCliArgs], task.url, isDirect),
-          !fastNativeSite
+          !skipGenericHtml
             ? probeGenericAlbumHtml(task.url, task.siteName, task.linkCode)
             : Promise.resolve<{ albumName?: string; totalFiles?: number }>({})
         ]);
