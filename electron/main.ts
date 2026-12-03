@@ -703,10 +703,13 @@ function registerIpc(): void {
       : 'https://x.com/i/flow/login';
 
     return await new Promise<{ ok: boolean; count: number; message: string }>((resolve) => {
+      const chromeFull = process.versions.chrome || '130.0.0.0';
+      const chromeMajor = chromeFull.split('.')[0] || '130';
+      const standardUa = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeFull} Safari/537.36`;
+
       const loginWin = new BrowserWindow({
         width: 1020,
         height: 760,
-        parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
         title: 'OmniDL 内置登录 — 登录完成后关闭此窗口即可自动提取 Cookies',
         autoHideMenuBar: true,
         webPreferences: {
@@ -719,16 +722,13 @@ function registerIpc(): void {
       const loginSes = session.fromPartition('persist:omnidl-login');
       loginSes.webRequest.onBeforeSendHeaders((details, callback) => {
         const headers = { ...details.requestHeaders };
-        headers['User-Agent'] =
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-        headers['sec-ch-ua'] = '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"';
+        headers['User-Agent'] = standardUa;
+        headers['sec-ch-ua'] = `"Google Chrome";v="${chromeMajor}", "Chromium";v="${chromeMajor}", "Not_A Brand";v="24"`;
         headers['sec-ch-ua-mobile'] = '?0';
         headers['sec-ch-ua-platform'] = '"Windows"';
         callback({ requestHeaders: headers });
       });
-      loginWin.webContents.setUserAgent(
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-      );
+      loginWin.webContents.setUserAgent(standardUa);
       loginWin.loadURL(safeUrl).catch(() => {});
 
       loginWin.on('closed', async () => {

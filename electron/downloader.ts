@@ -6,6 +6,7 @@ import fs from 'fs';
 import http from 'http';
 import https from 'https';
 import path from 'path';
+import { buildShortIndexOutArgs } from './bencode';
 import { EngineManager } from './engines';
 import { discoverFilesterSubfolders, FilesterDiscoveryResult, probeBunkrAlbumHtml, probeGenericAlbumHtml, probePixeldrainFile, probePixeldrainList, runNativeFilesterFallback } from './filester';
 import { WarmWorkerPool } from './workerPool';
@@ -1681,9 +1682,96 @@ export class DownloadManager extends EventEmitter {
     }
 
     const dhtFile = path.join(this.store.paths.dataDir, 'aria2-dht.dat');
-    const targetInput = task.url.startsWith('file://')
+    let targetInput = task.url.startsWith('file://')
       ? decodeURIComponent(task.url.replace(/^file:\/\/\/*/i, ''))
       : task.url;
+    let savedTempTorrentPath: string | null = null;
+
+    // Stage 1: For magnet links, fetch .torrent metadata first so we can auto-shorten >230-char internal paths
+    if (/^magnet:\?/i.test(targetInput)) {
+      const existingTorrent = fs
+        .readdirSync(task.outputDir)
+        .find((f) => f.toLowerCase().endsWith('.torrent'));
+      if (existingTorrent) {
+        savedTempTorrentPath = path.join(task.outputDir, existingTorrent);
+        targetInput = savedTempTorrentPath;
+        this.appendLog(task, `复用已缓存的种子元数据: ${existingTorrent}`);
+      } else {
+        this.appendLog(task, '正在拉取磁力种子元数据（用于检测并精简超长路径）...');
+        this.emit('tasks-updated', this.store.getTasks());
+
+        const metaArgs: string[] = [
+          '--dir',
+          task.outputDir,
+          '--bt-metadata-only=true',
+          '--bt-save-metadata=true',
+          '--enable-dht=true',
+          '--enable-dht6=false',
+          `--dht-file-path=${dhtFile}`,
+          '--enable-peer-exchange=true',
+          '--bt-enable-lpd=true',
+          '--bt-max-peers=80',
+          '--summary-interval=1',
+          '--console-log-level=notice',
+          '--human-readable=false',
+          `--bt-tracker=${trackers}`
+        ];
+        if (!isDirect && proxyPlan.proxyUrl) {
+          metaArgs.push(`--all-proxy=${proxyPlan.proxyUrl}`);
+        }
+        metaArgs.push(targetInput);
+
+        await new Promise<void>((resolveMeta) => {
+          const metaProc = spawn(resolved.path, metaArgs, {
+            env: buildChildEnv(isDirect),
+            windowsHide: true
+          });
+          handle.proc = metaProc;
+          const onMetaData = (chunk: Buffer) => {
+            if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+            for (const raw of decodeChunk(chunk).split(/[\r\n]+/)) {
+              const clean = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
+              const pm = clean.match(/CN:(\d+)/i);
+              if (pm) {
+                task.currentFileName = `检索元数据 (节点: ${pm[1]})`;
+                this.emit('tasks-updated', this.store.getTasks());
+              }
+            }
+          };
+          metaProc.stdout?.on('data', onMetaData);
+          metaProc.stderr?.on('data', onMetaData);
+          metaProc.on('close', () => resolveMeta());
+          metaProc.on('error', () => resolveMeta());
+        });
+
+        if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+        const foundTorrent = fs
+          .readdirSync(task.outputDir)
+          .find((f) => f.toLowerCase().endsWith('.torrent'));
+        if (foundTorrent) {
+          savedTempTorrentPath = path.join(task.outputDir, foundTorrent);
+          targetInput = savedTempTorrentPath;
+          this.appendLog(task, `已获取种子元数据: ${foundTorrent}`);
+        }
+      }
+    }
+
+    // Stage 2: Parse .torrent file list & auto-generate --index-out for any path exceeding Windows MAX_PATH
+    let indexOutArgs: string[] = [];
+    if (targetInput.toLowerCase().endsWith('.torrent') && fs.existsSync(targetInput)) {
+      const shortened = buildShortIndexOutArgs(targetInput, task.outputDir, 230);
+      indexOutArgs = shortened.indexOutArgs;
+      if (shortened.torrentName && (!task.albumName || task.albumName === task.linkCode)) {
+        task.albumName = shortened.torrentName;
+        task.title = formatTaskDisplayTitle(task.siteName, shortened.torrentName, task.linkCode);
+      }
+      if (shortened.renamedCount > 0) {
+        this.appendLog(
+          task,
+          `检测到 ${shortened.renamedCount} 个超长文件路径（超 Windows 260 字符限制），已自动精简输出文件名`
+        );
+      }
+    }
 
     const args: string[] = [
       '--dir',
@@ -1707,7 +1795,8 @@ export class DownloadManager extends EventEmitter {
       '--show-console-readout=true',
       '--max-connection-per-server=8',
       '--split=8',
-      `--bt-tracker=${trackers}`
+      `--bt-tracker=${trackers}`,
+      ...indexOutArgs
     ];
 
     if (!isDirect && proxyPlan.proxyUrl) {
@@ -1828,6 +1917,13 @@ export class DownloadManager extends EventEmitter {
       if (stats.firstImage) task.thumbnailPath = stats.firstImage;
 
       if (code === 0 && mediaFiles.length > 0) {
+        if (savedTempTorrentPath && fs.existsSync(savedTempTorrentPath)) {
+          try {
+            fs.unlinkSync(savedTempTorrentPath);
+          } catch {
+            // ignore
+          }
+        }
         await this.completeTaskWithPostProcess(task, config);
       } else if (code === 0) {
         this.failTask(task, 'BT 任务已结束但未检测到有效文件（可能磁力元数据超时或无做种节点）');
