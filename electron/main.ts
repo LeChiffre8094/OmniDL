@@ -37,7 +37,27 @@ let apiServer: http.Server | null = null;
 let mediaServer: http.Server | null = null;
 let mediaServerPort = 0;
 const mediaToken = crypto.randomBytes(16).toString('hex');
+const activeMediaStreams = new Set<{ file: string; stream: fs.ReadStream }>();
 let isQuitting = false;
+
+function releaseMediaStreamsForDirs(dirs?: string[]): void {
+  const normalizedDirs = (dirs || []).map((d) => path.resolve(d));
+  for (const entry of Array.from(activeMediaStreams)) {
+    const match =
+      normalizedDirs.length === 0 ||
+      normalizedDirs.some(
+        (base) => entry.file === base || entry.file.startsWith(base + path.sep)
+      );
+    if (match) {
+      try {
+        entry.stream.destroy();
+      } catch {
+        // ignore
+      }
+      activeMediaStreams.delete(entry);
+    }
+  }
+}
 
 const PREVIEW_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif']);
 const PREVIEW_VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.mkv', '.avi', '.ts', '.flv']);
@@ -106,16 +126,42 @@ function startLocalMediaServer(): void {
           'Content-Range': `bytes ${start}-${end}/${total}`,
           'Accept-Ranges': 'bytes',
           'Content-Length': end - start + 1,
-          'Content-Type': mime
+          'Content-Type': mime,
+          Connection: 'close'
         });
-        fs.createReadStream(resolvedFile, { start, end }).pipe(res);
+        const stream = fs.createReadStream(resolvedFile, { start, end });
+        const tracked = { file: resolvedFile, stream };
+        activeMediaStreams.add(tracked);
+        const cleanup = () => {
+          activeMediaStreams.delete(tracked);
+          if (!stream.destroyed) stream.destroy();
+        };
+        req.on('close', cleanup);
+        req.on('aborted', cleanup);
+        res.on('close', cleanup);
+        stream.on('close', () => activeMediaStreams.delete(tracked));
+        stream.on('error', cleanup);
+        stream.pipe(res);
       } else {
         res.writeHead(200, {
           'Accept-Ranges': 'bytes',
           'Content-Length': total,
-          'Content-Type': mime
+          'Content-Type': mime,
+          Connection: 'close'
         });
-        fs.createReadStream(resolvedFile).pipe(res);
+        const stream = fs.createReadStream(resolvedFile);
+        const tracked = { file: resolvedFile, stream };
+        activeMediaStreams.add(tracked);
+        const cleanup = () => {
+          activeMediaStreams.delete(tracked);
+          if (!stream.destroyed) stream.destroy();
+        };
+        req.on('close', cleanup);
+        req.on('aborted', cleanup);
+        res.on('close', cleanup);
+        stream.on('close', () => activeMediaStreams.delete(tracked));
+        stream.on('error', cleanup);
+        stream.pipe(res);
       }
     } catch {
       res.writeHead(500);
@@ -485,7 +531,15 @@ function registerIpc(): void {
   );
   ipcMain.handle('tasks:restart-unfinished', () => downloader.restartAllUnfinished());
   ipcMain.handle('tasks:remove', (_, { ids, deleteFiles }) =>
-    downloader.removeTasks(ids, deleteFiles, (p) => shell.trashItem(p))
+    downloader.removeTasks(
+      ids,
+      deleteFiles,
+      (p) => shell.trashItem(p),
+      async (dirs) => {
+        releaseMediaStreamsForDirs(dirs);
+        await new Promise((r) => setTimeout(r, 180));
+      }
+    )
   );
   ipcMain.handle('tasks:clear-completed', () => downloader.clearCompleted());
   ipcMain.handle('tasks:update-meta', (_, { id, patch }) => downloader.updateTaskMeta(id, patch));
@@ -542,6 +596,9 @@ function registerIpc(): void {
       dir: task.outputDir,
       files: collectPreviewMedia(task.outputDir)
     };
+  });
+  ipcMain.handle('preview:release', () => {
+    releaseMediaStreamsForDirs();
   });
 
   ipcMain.handle('shell:preview-task', async (_, taskId: string) => {
@@ -689,6 +746,7 @@ app.on('before-quit', () => {
   if (clipboardTimer) clearInterval(clipboardTimer);
   if (metricsTimer) clearInterval(metricsTimer);
   if (apiServer) apiServer.close();
+  releaseMediaStreamsForDirs();
   if (mediaServer) mediaServer.close();
   globalShortcut.unregisterAll();
   downloader?.shutdown();

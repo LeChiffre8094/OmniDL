@@ -179,7 +179,7 @@ export const TaskCard: React.FC<Props> = ({
             </div>
             <span className="task-count">
               {countText} · {STATUS_LABEL[task.status]}
-              {task.downloadedBytes > 0 || task.totalBytes > 0
+              {task.totalFiles <= 1 && task.completedFiles <= 1 && (task.downloadedBytes > 0 || task.totalBytes > 0)
                 ? task.totalBytes > 0 && task.status !== 'completed'
                   ? ` (${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)})`
                   : ` (${formatBytes(task.downloadedBytes)})`

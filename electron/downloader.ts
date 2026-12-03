@@ -649,14 +649,16 @@ export class DownloadManager extends EventEmitter {
     this.pumpQueue();
   }
 
-  public removeTasks(
+  public async removeTasks(
     taskIds: string[],
     deleteFiles: boolean,
-    moveToTrashFn?: (p: string) => Promise<void>
-  ): void {
+    moveToTrashFn?: (p: string) => Promise<void>,
+    beforeDeleteDirsFn?: (dirs: string[]) => Promise<void>
+  ): Promise<void> {
     const idSet = new Set(taskIds);
     const tasks = this.store.getTasks();
     const remaining: TaskItem[] = [];
+    const dirsToDelete: string[] = [];
 
     for (const t of tasks) {
       if (idSet.has(t.id)) {
@@ -666,15 +668,7 @@ export class DownloadManager extends EventEmitter {
         }
         this.pauseTask(t.id);
         if (deleteFiles && t.outputDir && fs.existsSync(t.outputDir)) {
-          if (moveToTrashFn && this.store.getConfig().advanced.deleteToTrash) {
-            moveToTrashFn(t.outputDir).catch(() => {});
-          } else {
-            try {
-              fs.rmSync(t.outputDir, { recursive: true, force: true });
-            } catch {
-              // ignore
-            }
-          }
+          dirsToDelete.push(t.outputDir);
         }
       } else {
         remaining.push(t);
@@ -684,6 +678,39 @@ export class DownloadManager extends EventEmitter {
     this.store.setTasks(remaining);
     this.scheduleSave();
     this.emit('tasks-updated', remaining);
+
+    if (dirsToDelete.length > 0) {
+      if (beforeDeleteDirsFn) {
+        try {
+          await beforeDeleteDirsFn(dirsToDelete);
+        } catch {
+          // ignore
+        }
+      }
+      const useTrash = !!(moveToTrashFn && this.store.getConfig().advanced.deleteToTrash);
+      for (const dir of dirsToDelete) {
+        if (!fs.existsSync(dir)) continue;
+        let deleted = false;
+        if (useTrash && moveToTrashFn) {
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              await moveToTrashFn(dir);
+              deleted = true;
+              break;
+            } catch {
+              await new Promise((r) => setTimeout(r, 220));
+            }
+          }
+        }
+        if (!deleted && fs.existsSync(dir)) {
+          try {
+            fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
   }
 
   public clearCompleted(): void {
@@ -809,7 +836,7 @@ export class DownloadManager extends EventEmitter {
       this.appendLog(task, `复用已缓存的 ${filesterInfo.subfolders.length} 个子目录，跳过重复解析...`);
     } else if (
       task.albumName &&
-      !/cloud storage made simple/i.test(task.albumName) &&
+      !/cloud storage made simple|image hosting/i.test(task.albumName) &&
       task.totalFiles > 0
     ) {
       this.appendLog(task, '复用已缓存合集元数据，直接继续下载...');
@@ -1018,7 +1045,9 @@ export class DownloadManager extends EventEmitter {
           task.speedBytesPerSec = 0;
         }
         task.completedFiles = stats.files.length;
-        if (stats.files.length > task.totalFiles) task.totalFiles = stats.files.length;
+        if (task.totalFiles > 0 && stats.files.length > task.totalFiles) {
+          task.totalFiles = stats.files.length;
+        }
         task.fileNames = stats.files;
         if (stats.firstImage && !task.thumbnailPath) task.thumbnailPath = stats.firstImage;
         if (task.startedAt) task.elapsedMs = now - task.startedAt;
@@ -1169,7 +1198,7 @@ export class DownloadManager extends EventEmitter {
         task.speedBytesPerSec = 0;
       }
       task.completedFiles = stats.files.length;
-      if (stats.files.length > task.totalFiles) {
+      if (task.totalFiles > 0 && stats.files.length > task.totalFiles) {
         task.totalFiles = stats.files.length;
       }
       task.fileNames = stats.files;
@@ -1219,8 +1248,10 @@ export class DownloadManager extends EventEmitter {
             const diskStats = scanDirectoryStats(task.outputDir);
             task.downloadedBytes = diskStats.totalBytes + prog.curBytes;
           }
-          if (prog.totBytes && prog.totBytes > 0) {
+          if (prog.totBytes && prog.totBytes > 0 && task.totalFiles <= 1 && task.completedFiles <= 1) {
             task.totalBytes = Math.max(task.totalBytes, prog.totBytes);
+          } else if (task.totalFiles > 1 || task.completedFiles > 1) {
+            task.totalBytes = 0;
           }
           if (prog.speedBytes !== undefined) {
             task.speedBytesPerSec = prog.speedBytes;

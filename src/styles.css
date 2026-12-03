@@ -1112,18 +1112,48 @@ body,
   padding: 0 6px;
 }
 
-/* Built-in Private Media Preview Modal */
-.media-preview-backdrop {
-  background: rgba(10, 14, 20, 0.78);
-  z-index: 450;
-}
-
+/* Built-in Private Media Preview Modal (Default Bottom-Left 1/4 Window) */
 .media-preview-modal {
-  width: min(980px, 92vw);
-  height: min(720px, 90vh);
+  position: fixed;
   background: #12151a;
   color: #edf2f7;
-  border-color: #2c343d;
+  border: 1px solid #334155;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  z-index: 450;
+  transition: width 0.16s ease, height 0.16s ease, left 0.16s ease, bottom 0.16s ease;
+}
+
+.media-preview-modal.compact {
+  left: 12px;
+  bottom: 46px;
+  width: min(50vw, 520px);
+  height: min(52vh, 420px);
+}
+
+.media-preview-modal.expanded {
+  left: 20px;
+  right: 20px;
+  top: 42px;
+  bottom: 46px;
+  width: auto;
+  height: auto;
+}
+
+.media-nav-bar {
+  height: 36px;
+  padding: 0 10px;
+  border-top: 1px solid #262e36;
+  background: #161a20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.media-nav-bar .icon-btn {
+  width: 24px;
+  height: 24px;
+  color: #e2e8f0;
 }
 
 .media-preview-header {

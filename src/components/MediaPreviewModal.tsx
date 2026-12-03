@@ -1,9 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
-  ExternalLink,
-  FolderOpen,
   Maximize2,
   Minimize2,
   Pause,
@@ -32,8 +30,9 @@ function formatMediaTime(sec: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
-export const MediaPreviewModal: React.FC<Props> = ({ title, dir, files, onClose }) => {
+export const MediaPreviewModal: React.FC<Props> = ({ title, files, onClose }) => {
   const [index, setIndex] = useState(0);
+  const [expanded, setExpanded] = useState(false);
 
   // Video state — strictly muted by default for privacy
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -56,8 +55,38 @@ export const MediaPreviewModal: React.FC<Props> = ({ title, dir, files, onClose 
     origX: 0,
     origY: 0
   });
+  const preloadCacheRef = useRef<HTMLImageElement[]>([]);
 
   const current = files[index];
+
+  // Cleanly release video HTTP stream & file handles on close/unmount
+  const releaseVideoElement = () => {
+    const v = videoRef.current;
+    if (v) {
+      try {
+        v.pause();
+        v.removeAttribute('src');
+        v.load();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleClose = () => {
+    releaseVideoElement();
+    preloadCacheRef.current = [];
+    window.omnidl.releasePreview().catch(() => {});
+    onClose();
+  };
+
+  useEffect(() => {
+    return () => {
+      releaseVideoElement();
+      preloadCacheRef.current = [];
+      window.omnidl.releasePreview().catch(() => {});
+    };
+  }, []);
 
   useEffect(() => {
     setZoom(1);
@@ -68,6 +97,30 @@ export const MediaPreviewModal: React.FC<Props> = ({ title, dir, files, onClose 
     setPlaying(true);
     setVideoError(false);
   }, [index, current?.streamUrl]);
+
+  // Preload ONLY prev 1 + next 1 image asynchronously to keep RAM ~300MB while making switching snappy
+  useEffect(() => {
+    preloadCacheRef.current = [];
+    if (files.length <= 1) return;
+    const neighborIndices = [
+      (index + 1) % files.length,
+      (index - 1 + files.length) % files.length
+    ];
+    const imgs: HTMLImageElement[] = [];
+    for (const ni of neighborIndices) {
+      const f = files[ni];
+      if (f && f.kind === 'image') {
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = f.streamUrl;
+        if (typeof img.decode === 'function') {
+          img.decode().catch(() => {});
+        }
+        imgs.push(img);
+      }
+    }
+    preloadCacheRef.current = imgs;
+  }, [index, files]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -103,7 +156,7 @@ export const MediaPreviewModal: React.FC<Props> = ({ title, dir, files, onClose 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        handleClose();
         return;
       }
       if (!current) return;
@@ -141,137 +194,122 @@ export const MediaPreviewModal: React.FC<Props> = ({ title, dir, files, onClose 
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [current, files.length]);
 
-  const imageList = useMemo(() => files, [files]);
-
   return (
-    <div className="modal-backdrop media-preview-backdrop" onClick={onClose}>
-      <div className="modal-card media-preview-modal" onClick={(e) => e.stopPropagation()}>
-        {/* Top Bar */}
-        <div className="media-preview-header">
-          <div className="media-preview-title-wrap">
-            <span className="media-privacy-badge">
-              {current?.kind === 'video' ? (muted ? '默认静音 · 本地播放' : '已开启声音 · 本地播放') : '纯本地离线看图'}
+    <div
+      className={`modal-card media-preview-modal ${expanded ? 'expanded' : 'compact'}`}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {/* Top Bar */}
+      <div className="media-preview-header">
+        <div className="media-preview-title-wrap">
+          <span className="media-privacy-badge">
+            {current?.kind === 'video' ? (muted ? '静音' : '有声') : '离线看图'}
+          </span>
+          <span className="media-preview-filename" title={current?.name || title}>
+            {current ? current.name : title}
+          </span>
+          {files.length > 1 && (
+            <span className="media-preview-counter">
+              {index + 1}/{files.length}
             </span>
-            <span className="media-preview-filename" title={current?.name || title}>
-              {current ? current.name : title}
-            </span>
-            {files.length > 1 && (
-              <span className="media-preview-counter">
-                {index + 1} / {files.length}
-              </span>
-            )}
-          </div>
-
-          <div className="media-preview-actions">
-            {files.length > 1 && (
-              <>
-                <button className="btn" onClick={goPrev} title="上一个 (←)">
-                  <ChevronLeft size={15} />
-                </button>
-                <button className="btn" onClick={goNext} title="下一个 (→)">
-                  <ChevronRight size={15} />
-                </button>
-              </>
-            )}
-            <button
-              className="btn"
-              onClick={() => window.omnidl.openFolder(dir)}
-              title="打开所在文件夹"
-            >
-              <FolderOpen size={14} /> 文件夹
-            </button>
-            {current && (
-              <button
-                className="btn"
-                onClick={() => window.omnidl.openFileExternal(current.path)}
-                title="使用系统默认程序打开"
-              >
-                <ExternalLink size={14} /> 外部打开
-              </button>
-            )}
-            <button className="icon-btn" onClick={onClose} title="关闭 (Esc)">
-              <X size={18} />
-            </button>
-          </div>
+          )}
         </div>
 
-        {/* Main Viewport */}
-        <div className="media-preview-stage">
-          {!current ? (
-            <div className="media-preview-empty">
-              <span>当前目录暂无已落盘的图片或视频文件</span>
-              <button className="btn" onClick={() => window.omnidl.openFolder(dir)}>
-                <FolderOpen size={14} /> 打开下载目录查看
+        <div className="media-preview-actions">
+          {files.length > 1 && (
+            <>
+              <button className="icon-btn" onClick={goPrev} title="上一个 (←)">
+                <ChevronLeft size={15} />
               </button>
-            </div>
-          ) : current.kind === 'video' ? (
-            <div className="media-video-wrap">
-              {videoError ? (
-                <div className="media-preview-empty">
-                  <span>该视频编码暂不支持内置播放器直接解码（{current.name}）</span>
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => window.omnidl.openFileExternal(current.path)}
-                  >
-                    <ExternalLink size={14} /> 使用系统播放器打开
+              <button className="icon-btn" onClick={goNext} title="下一个 (→)">
+                <ChevronRight size={15} />
+              </button>
+            </>
+          )}
+          <button
+            className="btn"
+            style={{ height: 26, padding: '0 8px', fontSize: 12 }}
+            onClick={() => setExpanded((v) => !v)}
+            title={expanded ? '还原左下角小窗' : '在软件界面内放大预览'}
+          >
+            {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            {expanded ? '窗口' : '最大化'}
+          </button>
+          <button className="icon-btn" onClick={handleClose} title="关闭 (Esc)">
+            <X size={16} />
+          </button>
+        </div>
+      </div>
+
+      {/* Main Viewport */}
+      <div className="media-preview-stage">
+        {!current ? (
+          <div className="media-preview-empty">
+            <span>当前目录暂无已落盘的图片或视频文件</span>
+          </div>
+        ) : current.kind === 'video' ? (
+          <div className="media-video-wrap">
+            {videoError ? (
+              <div className="media-preview-empty">
+                <span>该视频编码暂不支持内置播放器解码</span>
+              </div>
+            ) : (
+              <>
+                <video
+                  ref={videoRef}
+                  key={current.streamUrl}
+                  src={current.streamUrl}
+                  className="media-video-el"
+                  autoPlay
+                  muted={muted}
+                  playsInline
+                  onClick={togglePlay}
+                  onLoadedMetadata={(e) => {
+                    const v = e.currentTarget;
+                    v.muted = muted;
+                    v.volume = volume;
+                    v.playbackRate = playbackRate;
+                    setDuration(v.duration || 0);
+                  }}
+                  onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
+                  onPlay={() => setPlaying(true)}
+                  onPause={() => setPlaying(false)}
+                  onError={() => setVideoError(true)}
+                />
+                <div className="media-video-controls">
+                  <button className="icon-btn" onClick={togglePlay} title="播放/暂停 (Space)">
+                    {playing ? <Pause size={15} /> : <Play size={15} />}
                   </button>
-                </div>
-              ) : (
-                <>
-                  <video
-                    ref={videoRef}
-                    key={current.streamUrl}
-                    src={current.streamUrl}
-                    className="media-video-el"
-                    autoPlay
-                    muted={muted}
-                    playsInline
-                    onClick={togglePlay}
-                    onLoadedMetadata={(e) => {
-                      const v = e.currentTarget;
-                      v.muted = muted;
-                      v.volume = volume;
-                      v.playbackRate = playbackRate;
-                      setDuration(v.duration || 0);
+
+                  <span className="media-time">
+                    {formatMediaTime(currentTime)}/{formatMediaTime(duration)}
+                  </span>
+
+                  <input
+                    type="range"
+                    className="media-seek-bar"
+                    min={0}
+                    max={duration > 0 ? duration : 100}
+                    step={0.1}
+                    value={Math.min(currentTime, duration || 0)}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setCurrentTime(val);
+                      if (videoRef.current) videoRef.current.currentTime = val;
                     }}
-                    onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
-                    onPlay={() => setPlaying(true)}
-                    onPause={() => setPlaying(false)}
-                    onError={() => setVideoError(true)}
                   />
-                  <div className="media-video-controls">
-                    <button className="icon-btn" onClick={togglePlay} title="播放/暂停 (Space)">
-                      {playing ? <Pause size={16} /> : <Play size={16} />}
-                    </button>
 
-                    <span className="media-time">
-                      {formatMediaTime(currentTime)} / {formatMediaTime(duration)}
-                    </span>
+                  <button
+                    className={`btn ${muted ? 'btn-muted-warn' : ''}`}
+                    style={{ height: 26, padding: '0 6px', fontSize: 11.5 }}
+                    onClick={() => setMuted((m) => !m)}
+                    title="切换静音 (M)"
+                  >
+                    {muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                    {expanded && (muted ? '已静音' : '有声')}
+                  </button>
 
-                    <input
-                      type="range"
-                      className="media-seek-bar"
-                      min={0}
-                      max={duration > 0 ? duration : 100}
-                      step={0.1}
-                      value={Math.min(currentTime, duration || 0)}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        setCurrentTime(val);
-                        if (videoRef.current) videoRef.current.currentTime = val;
-                      }}
-                    />
-
-                    <button
-                      className={`btn ${muted ? 'btn-muted-warn' : ''}`}
-                      style={{ height: 28, padding: '0 8px', fontSize: 12 }}
-                      onClick={() => setMuted((m) => !m)}
-                      title="切换静音 (M)"
-                    >
-                      {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                      {muted ? '已静音' : '有声'}
-                    </button>
-
+                  {expanded && (
                     <input
                       type="range"
                       className="media-vol-bar"
@@ -286,122 +324,127 @@ export const MediaPreviewModal: React.FC<Props> = ({ title, dir, files, onClose 
                         if (v === 0) setMuted(true);
                       }}
                     />
+                  )}
 
-                    <select
-                      className="pref-select"
-                      style={{ height: 28, fontSize: 12, padding: '0 6px' }}
-                      value={playbackRate}
-                      onChange={(e) => setPlaybackRate(Number(e.target.value))}
-                      title="播放倍速"
-                    >
-                      <option value={1}>1.0x</option>
-                      <option value={1.25}>1.25x</option>
-                      <option value={1.5}>1.5x</option>
-                      <option value={2}>2.0x</option>
-                    </select>
-                  </div>
-                </>
-              )}
-            </div>
-          ) : (
-            <div
-              className="media-image-wrap"
-              onWheel={(e) => {
-                e.preventDefault();
-                const delta = e.deltaY < 0 ? 0.15 : -0.15;
-                setFitMode(false);
-                setZoom((z) => Math.min(5, Math.max(0.25, Number((z + delta).toFixed(2)))));
-              }}
-              onMouseDown={(e) => {
-                if (e.button !== 0 || fitMode) return;
-                dragRef.current = {
-                  active: true,
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  origX: pan.x,
-                  origY: pan.y
-                };
-              }}
-              onMouseMove={(e) => {
-                if (!dragRef.current.active) return;
-                setPan({
-                  x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
-                  y: dragRef.current.origY + (e.clientY - dragRef.current.startY)
-                });
-              }}
-              onMouseUp={() => {
-                dragRef.current.active = false;
-              }}
-              onMouseLeave={() => {
-                dragRef.current.active = false;
-              }}
-              onDoubleClick={() => {
-                setFitMode((f) => !f);
-                setZoom(1);
-                setPan({ x: 0, y: 0 });
-              }}
-            >
-              <img
-                src={current.streamUrl}
-                alt={current.name}
-                draggable={false}
-                className={`media-image-el ${fitMode ? 'fit' : 'free'}`}
-                style={
-                  fitMode
-                    ? undefined
-                    : { transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }
-                }
-              />
+                  <select
+                    className="pref-select"
+                    style={{ height: 26, fontSize: 11.5, padding: '0 4px' }}
+                    value={playbackRate}
+                    onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                    title="播放倍速"
+                  >
+                    <option value={1}>1x</option>
+                    <option value={1.25}>1.25x</option>
+                    <option value={1.5}>1.5x</option>
+                    <option value={2}>2x</option>
+                  </select>
+                </div>
+              </>
+            )}
+          </div>
+        ) : (
+          <div
+            className="media-image-wrap"
+            onWheel={(e) => {
+              e.preventDefault();
+              const delta = e.deltaY < 0 ? 0.15 : -0.15;
+              setFitMode(false);
+              setZoom((z) => Math.min(5, Math.max(0.25, Number((z + delta).toFixed(2)))));
+            }}
+            onMouseDown={(e) => {
+              if (e.button !== 0 || fitMode) return;
+              dragRef.current = {
+                active: true,
+                startX: e.clientX,
+                startY: e.clientY,
+                origX: pan.x,
+                origY: pan.y
+              };
+            }}
+            onMouseMove={(e) => {
+              if (!dragRef.current.active) return;
+              setPan({
+                x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
+                y: dragRef.current.origY + (e.clientY - dragRef.current.startY)
+              });
+            }}
+            onMouseUp={() => {
+              dragRef.current.active = false;
+            }}
+            onMouseLeave={() => {
+              dragRef.current.active = false;
+            }}
+            onDoubleClick={() => {
+              setFitMode((f) => !f);
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+            }}
+          >
+            <img
+              src={current.streamUrl}
+              alt={current.name}
+              decoding="async"
+              draggable={false}
+              className={`media-image-el ${fitMode ? 'fit' : 'free'}`}
+              style={
+                fitMode
+                  ? undefined
+                  : { transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }
+              }
+            />
 
-              <div className="media-image-toolbar">
-                <span>{fitMode ? '适应窗口' : `${Math.round(zoom * 100)}%`}</span>
-                <button
-                  className="icon-btn"
-                  title={fitMode ? '1:1 原图大小' : '适应窗口'}
-                  onClick={() => {
-                    setFitMode((f) => !f);
-                    setZoom(1);
-                    setPan({ x: 0, y: 0 });
-                  }}
-                >
-                  {fitMode ? <Maximize2 size={14} /> : <Minimize2 size={14} />}
-                </button>
-                <button
-                  className="icon-btn"
-                  title="重置视图"
-                  onClick={() => {
-                    setFitMode(true);
-                    setZoom(1);
-                    setPan({ x: 0, y: 0 });
-                  }}
-                >
-                  <RotateCcw size={14} />
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Bottom File Strip for Multi-File Albums */}
-        {imageList.length > 1 && (
-          <div className="media-preview-strip">
-            {imageList.map((f, idx) => (
+            <div className="media-image-toolbar">
+              <span>{fitMode ? '适应' : `${Math.round(zoom * 100)}%`}</span>
               <button
-                key={f.path}
-                className={`media-strip-item ${idx === index ? 'active' : ''}`}
-                onClick={() => setIndex(idx)}
-                title={f.name}
+                className="icon-btn"
+                title={fitMode ? '1:1 原图' : '适应窗口'}
+                onClick={() => {
+                  setFitMode((f) => !f);
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
               >
-                {f.kind === 'image' ? (
-                  <img src={f.streamUrl} alt="" loading="lazy" />
-                ) : (
-                  <span className="media-strip-video-tag">视频</span>
-                )}
+                {fitMode ? <Maximize2 size={13} /> : <Minimize2 size={13} />}
               </button>
-            ))}
+              <button
+                className="icon-btn"
+                title="重置视图"
+                onClick={() => {
+                  setFitMode(true);
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
+              >
+                <RotateCcw size={13} />
+              </button>
+            </div>
           </div>
         )}
       </div>
+
+      {/* Lightweight Quick-Jump Slider for Multi-File Albums (zero bulk image DOM nodes!) */}
+      {files.length > 1 && (
+        <div className="media-nav-bar">
+          <button className="icon-btn" onClick={goPrev} title="上一张 (←)">
+            <ChevronLeft size={15} />
+          </button>
+          <input
+            type="range"
+            className="media-seek-bar"
+            min={0}
+            max={files.length - 1}
+            step={1}
+            value={index}
+            onChange={(e) => setIndex(Number(e.target.value))}
+          />
+          <span className="media-time">
+            {index + 1} / {files.length}
+          </span>
+          <button className="icon-btn" onClick={goNext} title="下一张 (→)">
+            <ChevronRight size={15} />
+          </button>
+        </div>
+      )}
     </div>
   );
 };

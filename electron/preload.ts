@@ -56,6 +56,7 @@ const api = {
     taskId: string
   ): Promise<{ title: string; dir: string; files: PreviewMediaFile[] }> =>
     ipcRenderer.invoke('preview:get-files', taskId),
+  releasePreview: (): Promise<void> => ipcRenderer.invoke('preview:release'),
   previewTask: (taskId: string): Promise<boolean> => ipcRenderer.invoke('shell:preview-task', taskId),
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('clipboard:write', text),
   readClipboard: (): Promise<string> => ipcRenderer.invoke('clipboard:read'),

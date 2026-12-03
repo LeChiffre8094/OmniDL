@@ -296,6 +296,10 @@ export default function App() {
             ? `确定删除选中的 ${targetIds.length} 个任务及其本地文件吗？`
             : `确定删除任务「${task.title}」及其本地文件吗？`;
         if (config?.advanced.deleteWithoutConfirm || window.confirm(msg)) {
+          if (previewData && targetTasks.some((t) => t.outputDir === previewData.dir)) {
+            setPreviewData(null);
+          }
+          await window.omnidl.releasePreview();
           await window.omnidl.removeTasks(targetIds, true);
           setSelectedIds((prev) => prev.filter((id) => !targetIds.includes(id)));
         }
@@ -352,8 +356,11 @@ export default function App() {
               ? `确定删除选中的 ${selectedIds.length} 个任务及其本地文件吗？`
               : '确定删除当前选中任务及其本地文件吗？';
           if (config?.advanced.deleteWithoutConfirm || window.confirm(msg)) {
-            window.omnidl.removeTasks(selectedIds, true);
-            setSelectedIds([]);
+            setPreviewData(null);
+            window.omnidl.releasePreview().finally(() => {
+              window.omnidl.removeTasks(selectedIds, true);
+              setSelectedIds([]);
+            });
           }
         }
       } else if (e.ctrlKey && e.key.toLowerCase() === 'r' && visibleTasks.length > 0) {
@@ -725,10 +732,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.09 — 原生调度 gallery-dl / yt-dlp / HTTP');
+                showToastMsg('OmniDL v0.10 — 原生调度 gallery-dl / yt-dlp / HTTP');
               }}
             >
-              <span>关于 OmniDL v0.09</span>
+              <span>关于 OmniDL v0.10</span>
             </button>
           </div>
         )}

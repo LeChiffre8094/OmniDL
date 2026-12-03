@@ -92,6 +92,7 @@ function isUsableAlbumTitle(candidate: string, siteName: string, linkCode: strin
     lower.includes('attention required') ||
     lower.includes('access denied') ||
     lower.includes('cloud storage made simple') ||
+    lower.includes('image hosting') ||
     lower.includes('404') ||
     lower.includes('cloudflare')
   ) {
@@ -146,7 +147,13 @@ export async function probeGenericAlbumHtml(
       }
     }
 
-    const filesMatch = html.match(/(\d[\d,]*)\s+(?:Files?|Images?|Photos?|Videos?|Items?)\b/i);
+    const plainText = html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ');
+    const filesMatch = plainText.match(/(\d[\d,]*)\s+(?:Files?|Images?|Photos?|Videos?|Items?)\b/i);
     if (filesMatch) {
       const n = parseInt(filesMatch[1].replace(/,/g, ''), 10);
       if (!Number.isNaN(n) && n > 0) totalFiles = n;
