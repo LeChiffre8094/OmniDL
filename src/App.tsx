@@ -535,8 +535,14 @@ export default function App() {
               <span className="menu-shortcut">Ctrl+H</span>
             </button>
             <div className="menu-sep" />
-            <button className="menu-item" onClick={() => window.omnidl.closeWindow()}>
-              <span className="menu-item-left"><X size={14} /> 关闭</span>
+            <button
+              className="menu-item"
+              onClick={() => {
+                setOpenMenu('');
+                window.omnidl.quitAppSafe();
+              }}
+            >
+              <span className="menu-item-left"><X size={14} /> 退出软件</span>
               <span className="menu-shortcut">Alt+F4</span>
             </button>
           </div>
@@ -732,10 +738,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.10 — 原生调度 gallery-dl / yt-dlp / HTTP');
+                showToastMsg('OmniDL v0.11 — 原生调度 gallery-dl / yt-dlp / HTTP');
               }}
             >
-              <span>关于 OmniDL v0.10</span>
+              <span>关于 OmniDL v0.11</span>
             </button>
           </div>
         )}

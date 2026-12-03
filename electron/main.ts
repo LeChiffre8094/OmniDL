@@ -39,6 +39,39 @@ let mediaServerPort = 0;
 const mediaToken = crypto.randomBytes(16).toString('hex');
 const activeMediaStreams = new Set<{ file: string; stream: fs.ReadStream }>();
 let isQuitting = false;
+let isSafeQuitting = false;
+
+async function requestSafeQuit(): Promise<void> {
+  if (isSafeQuitting) return;
+  if (downloader && downloader.hasActiveDownloads()) {
+    const parentWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    const dialogOpts = {
+      type: 'warning' as const,
+      title: '退出 OmniDL',
+      message: '下载进行中，是否退出？',
+      detail: '确认后将先安全暂停所有正在进行的下载任务并等待进程完全停止，再退出软件。',
+      buttons: ['取消', '暂停并退出'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    };
+    const res = parentWin
+      ? await dialog.showMessageBox(parentWin, dialogOpts)
+      : await dialog.showMessageBox(dialogOpts);
+    if (res.response !== 1) return;
+  }
+
+  isSafeQuitting = true;
+  try {
+    releaseMediaStreamsForDirs();
+    if (downloader) {
+      await downloader.pauseAllAndWait(5000);
+    }
+  } finally {
+    isQuitting = true;
+    app.quit();
+  }
+}
 
 function releaseMediaStreamsForDirs(dirs?: string[]): void {
   const normalizedDirs = (dirs || []).map((d) => path.resolve(d));
@@ -269,8 +302,7 @@ function setupTray(): void {
     {
       label: '退出 OmniDL',
       click: () => {
-        isQuitting = true;
-        app.quit();
+        requestSafeQuit();
       }
     }
   ]);
@@ -676,6 +708,7 @@ function registerIpc(): void {
 
   ipcMain.handle('window:minimize-tray', () => mainWindow?.hide());
   ipcMain.handle('window:close', () => mainWindow?.close());
+  ipcMain.handle('app:quit-safe', () => requestSafeQuit());
   ipcMain.handle('window:minimize', () => mainWindow?.minimize());
   ipcMain.handle('window:toggle-maximize', () => {
     if (!mainWindow) return;

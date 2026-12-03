@@ -735,6 +735,19 @@ export class DownloadManager extends EventEmitter {
   }
 
   private startTask(task: TaskItem): void {
+    const stale = this.active.get(task.id);
+    if (stale) {
+      stale.pausedByUser = true;
+      if (stale.pollTimer) clearInterval(stale.pollTimer);
+      if (stale.abortController) stale.abortController.abort();
+      if (stale.proc && !stale.proc.killed) this.killProcessTree(stale.proc);
+      if (stale.procs) {
+        for (const p of stale.procs) {
+          if (p && !p.killed) this.killProcessTree(p);
+        }
+      }
+      this.active.delete(task.id);
+    }
     const config = this.store.getConfig();
     task.status = 'parsing';
     task.startedAt = Date.now();
@@ -869,8 +882,8 @@ export class DownloadManager extends EventEmitter {
         if (gb.totalFiles) probed.totalFiles = gb.totalFiles;
       }
 
-      // Only invoke gallery-dl -j if not a fast-native site OR native probe couldn't get title/count
-      if (!fastNativeSite || (!probed.albumName && !probed.totalFiles)) {
+      // Only invoke gallery-dl -j if not a fast-native site OR native probe missed title/count
+      if (!fastNativeSite || !probed.albumName || !probed.totalFiles) {
         const skipGenericHtml = fastNativeSite || task.siteName === 'gofile';
         const [gdlProbed, genericHtml] = await Promise.all([
           this.probeGalleryMetadata(resolved, [...commonArgs, ...extraCliArgs], task.url, isDirect),
@@ -1031,7 +1044,10 @@ export class DownloadManager extends EventEmitter {
 
       let liveFilePct: number | null = null;
       handle.pollTimer = setInterval(() => {
-        if (handle.pausedByUser) return;
+        if (handle.pausedByUser || this.active.get(task.id) !== handle) {
+          if (handle.pollTimer) clearInterval(handle.pollTimer);
+          return;
+        }
         const now = Date.now();
         const stats = scanDirectoryStats(task.outputDir);
         const dtSec = Math.max(0.2, (now - handle.lastTick) / 1000);
@@ -1104,7 +1120,7 @@ export class DownloadManager extends EventEmitter {
             const subProc = this.spawnEngineProcess('gallery-dl', resolved, subArgs, config, isDirect);
             handle.procs!.push(subProc);
             const onSubOut = (chunk: Buffer, isErr: boolean) => {
-              if (handle.pausedByUser) return;
+              if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
               for (const line of decodeChunk(chunk).split(/[\r\n]+/).filter(Boolean)) {
                 if (line.startsWith('OMNIDL_WORKER_READY|')) continue;
                 const prog = parseGalleryProgressLine(line);
@@ -1151,8 +1167,8 @@ export class DownloadManager extends EventEmitter {
 
       await Promise.all(Array.from({ length: subConcurrency }, () => runOneSubWorker()));
 
-      const wasPaused = handle.pausedByUser;
-      this.cleanupActive(task.id);
+      const wasPaused = handle.pausedByUser || this.active.get(task.id) !== handle;
+      this.cleanupActive(task.id, handle);
       if (wasPaused) return;
 
       const finalStats = scanDirectoryStats(task.outputDir);
@@ -1181,7 +1197,11 @@ export class DownloadManager extends EventEmitter {
     let singleLivePct: number | null = null;
     let singleLiveCurBytes = 0;
     handle.pollTimer = setInterval(() => {
-      if (handle.pausedByUser) return;
+      if (handle.pausedByUser || this.active.get(task.id) !== handle) {
+        if (handle.pollTimer) clearInterval(handle.pollTimer);
+        if (handle.proc && !handle.proc.killed) this.killProcessTree(handle.proc);
+        return;
+      }
       const now = Date.now();
       const stats = scanDirectoryStats(task.outputDir);
       const dtSec = Math.max(0.2, (now - handle.lastTick) / 1000);
@@ -1231,7 +1251,7 @@ export class DownloadManager extends EventEmitter {
     }, 800);
 
     const onOutput = (chunk: Buffer, isErr: boolean) => {
-      if (handle.pausedByUser) return;
+      if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
       const lines = decodeChunk(chunk).split(/[\r\n]+/).filter(Boolean);
       for (const line of lines) {
         if (line.startsWith('OMNIDL_WORKER_READY|')) continue;
@@ -1276,13 +1296,15 @@ export class DownloadManager extends EventEmitter {
     proc.stderr?.on('data', (d) => onOutput(d, true));
 
     proc.on('error', (err) => {
-      this.cleanupActive(task.id);
+      const isCurrent = this.active.get(task.id) === handle;
+      this.cleanupActive(task.id, handle);
+      if (!isCurrent || handle.pausedByUser) return;
       this.failTask(task, `启动 gallery-dl 失败: ${err.message}`);
     });
 
     proc.on('close', async (code) => {
-      const wasPaused = handle.pausedByUser;
-      this.cleanupActive(task.id);
+      const wasPaused = handle.pausedByUser || this.active.get(task.id) !== handle;
+      this.cleanupActive(task.id, handle);
       if (wasPaused) return;
 
       const stats = scanDirectoryStats(task.outputDir);
@@ -1298,7 +1320,8 @@ export class DownloadManager extends EventEmitter {
         if (task.siteName === 'filester') {
           this.appendLog(task, 'gallery-dl 未返回文件，自动切换至内置 Filester 原生下载器...');
           const abortCtrl = new AbortController();
-          this.active.set(task.id, { abortController: abortCtrl, lastBytes: 0, lastTick: Date.now() });
+          const fbHandle: ActiveProcess = { abortController: abortCtrl, lastBytes: 0, lastTick: Date.now() };
+          this.active.set(task.id, fbHandle);
           try {
             const count = await runNativeFilesterFallback(
               task.url,
@@ -1326,7 +1349,7 @@ export class DownloadManager extends EventEmitter {
               },
               abortCtrl.signal
             );
-            this.cleanupActive(task.id);
+            this.cleanupActive(task.id, fbHandle);
             const after = scanDirectoryStats(task.outputDir);
             task.downloadedBytes = after.totalBytes;
             task.fileNames = after.files;
@@ -1337,7 +1360,7 @@ export class DownloadManager extends EventEmitter {
               return;
             }
           } catch (fbErr: any) {
-            this.cleanupActive(task.id);
+            this.cleanupActive(task.id, fbHandle);
             this.appendLog(task, `[Filester 原生回退异常] ${fbErr?.message || fbErr}`);
           }
         }
@@ -1445,7 +1468,7 @@ export class DownloadManager extends EventEmitter {
     handle.proc = proc;
 
     const handleLine = (line: string, isErr: boolean) => {
-      if (handle.pausedByUser) return;
+      if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
       if (line.startsWith('OMNIDL_WORKER_READY|')) return;
       if (line.startsWith('OMNIDL_PROG|')) {
         const parts = line.split('|');
@@ -1495,13 +1518,15 @@ export class DownloadManager extends EventEmitter {
     });
 
     proc.on('error', (err) => {
-      this.cleanupActive(task.id);
+      const isCurrent = this.active.get(task.id) === handle;
+      this.cleanupActive(task.id, handle);
+      if (!isCurrent || handle.pausedByUser) return;
       this.failTask(task, `启动 yt-dlp 失败: ${err.message}`);
     });
 
     proc.on('close', async (code) => {
-      const wasPaused = handle.pausedByUser;
-      this.cleanupActive(task.id);
+      const wasPaused = handle.pausedByUser || this.active.get(task.id) !== handle;
+      this.cleanupActive(task.id, handle);
       if (wasPaused) return;
 
       const stats = scanDirectoryStats(task.outputDir);
@@ -1544,13 +1569,13 @@ export class DownloadManager extends EventEmitter {
     const client = parsed.protocol === 'https:' ? https : http;
     const req = client.get(task.url, { signal: abortController.signal }, (res) => {
       if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        this.cleanupActive(task.id);
+        this.cleanupActive(task.id, handle);
         task.url = new URL(res.headers.location, task.url).toString();
         this.runDirectHttp(task, config);
         return;
       }
       if (res.statusCode && res.statusCode >= 400) {
-        this.cleanupActive(task.id);
+        this.cleanupActive(task.id, handle);
         this.failTask(task, `HTTP 状态码 ${res.statusCode}`);
         return;
       }
@@ -1579,8 +1604,8 @@ export class DownloadManager extends EventEmitter {
       res.pipe(out);
 
       out.on('finish', async () => {
-        const wasPaused = handle.pausedByUser;
-        this.cleanupActive(task.id);
+        const wasPaused = handle.pausedByUser || this.active.get(task.id) !== handle;
+        this.cleanupActive(task.id, handle);
         if (wasPaused) return;
         task.downloadedBytes = downloaded;
         task.completedFiles = 1;
@@ -1589,14 +1614,17 @@ export class DownloadManager extends EventEmitter {
       });
 
       out.on('error', (err) => {
-        this.cleanupActive(task.id);
+        const isCurrent = this.active.get(task.id) === handle;
+        this.cleanupActive(task.id, handle);
+        if (!isCurrent || handle.pausedByUser) return;
         this.failTask(task, `写入文件失败: ${err.message}`);
       });
     });
 
     req.on('error', (err) => {
-      if (handle.pausedByUser) return;
-      this.cleanupActive(task.id);
+      const isCurrent = this.active.get(task.id) === handle;
+      this.cleanupActive(task.id, handle);
+      if (!isCurrent || handle.pausedByUser) return;
       this.failTask(task, `HTTP 下载失败: ${err.message}`);
     });
   }
@@ -1674,22 +1702,31 @@ export class DownloadManager extends EventEmitter {
     this.pumpQueue();
   }
 
-  private cleanupActive(taskId: string): void {
-    const handle = this.active.get(taskId);
-    if (handle?.pollTimer) clearInterval(handle.pollTimer);
+  private cleanupActive(taskId: string, expectedHandle?: ActiveProcess): void {
+    const current = this.active.get(taskId);
+    if (expectedHandle && current !== expectedHandle) {
+      if (expectedHandle.pollTimer) clearInterval(expectedHandle.pollTimer);
+      return;
+    }
+    if (current?.pollTimer) clearInterval(current.pollTimer);
     this.active.delete(taskId);
   }
 
   private killProcessTree(proc: ChildProcess): void {
     if (!proc.pid) return;
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
     if (process.platform === 'win32') {
-      spawn('taskkill', ['/pid', String(proc.pid), '/f', '/t'], { windowsHide: true });
-    } else {
-      try {
-        proc.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
+      const taskkillExe = path.join(
+        process.env.SystemRoot || 'C:\\Windows',
+        'System32',
+        'taskkill.exe'
+      );
+      const tk = spawn(taskkillExe, ['/pid', String(proc.pid), '/f', '/t'], { windowsHide: true });
+      tk.on('error', () => {});
     }
   }
 
@@ -1705,6 +1742,83 @@ export class DownloadManager extends EventEmitter {
     this.dirtySaveTimer = setTimeout(() => {
       this.store.saveTasks();
     }, 1000);
+  }
+
+  public hasActiveDownloads(): boolean {
+    if (this.active.size > 0) return true;
+    return this.store
+      .getTasks()
+      .some(
+        (t) =>
+          t.status === 'downloading' ||
+          t.status === 'parsing' ||
+          t.status === 'compressing'
+      );
+  }
+
+  public async pauseAllAndWait(timeoutMs = 5000): Promise<void> {
+    this.globalRunning = false;
+
+    // Snapshot all currently running child processes before pausing so we can await real OS exit
+    const runningProcs: ChildProcess[] = [];
+    for (const handle of this.active.values()) {
+      if (handle.proc) runningProcs.push(handle.proc);
+      if (handle.procs) {
+        for (const p of handle.procs) {
+          if (p) runningProcs.push(p);
+        }
+      }
+    }
+
+    for (const taskId of Array.from(this.active.keys())) {
+      this.pauseTask(taskId);
+    }
+
+    // Also pause any queued or transiently active tasks so nothing restarts during shutdown
+    const tasks = this.store.getTasks();
+    for (const t of tasks) {
+      if (
+        t.status === 'queued' ||
+        t.status === 'downloading' ||
+        t.status === 'parsing' ||
+        t.status === 'compressing'
+      ) {
+        t.status = 'paused';
+        t.speedBytesPerSec = 0;
+        t.progressIndeterminate = false;
+      }
+    }
+    this.emit('tasks-updated', tasks);
+
+    // Wait until every tracked child process has exited (with safety timeout)
+    const pendingExits = runningProcs
+      .filter((p) => p.exitCode === null && p.signalCode === null)
+      .map(
+        (p) =>
+          new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (!done) {
+                done = true;
+                resolve();
+              }
+            };
+            p.once('exit', finish);
+            p.once('close', finish);
+            p.once('error', finish);
+          })
+      );
+
+    if (pendingExits.length > 0) {
+      await Promise.race([
+        Promise.all(pendingExits),
+        new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))
+      ]);
+    }
+
+    // Brief flush window so OS closes SQLite archive & partial file buffers cleanly
+    await new Promise<void>((resolve) => setTimeout(resolve, 200));
+    this.store.saveTasks();
   }
 
   public shutdown(): void {

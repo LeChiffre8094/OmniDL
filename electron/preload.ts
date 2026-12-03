@@ -72,6 +72,7 @@ const api = {
 
   minimizeToTray: (): Promise<void> => ipcRenderer.invoke('window:minimize-tray'),
   closeWindow: (): Promise<void> => ipcRenderer.invoke('window:close'),
+  quitAppSafe: (): Promise<void> => ipcRenderer.invoke('app:quit-safe'),
   minimizeWindow: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
   toggleMaximizeWindow: (): Promise<void> => ipcRenderer.invoke('window:toggle-maximize'),
 

@@ -202,9 +202,9 @@ export const MediaPreviewModal: React.FC<Props> = ({ title, files, onClose }) =>
       {/* Top Bar */}
       <div className="media-preview-header">
         <div className="media-preview-title-wrap">
-          <span className="media-privacy-badge">
-            {current?.kind === 'video' ? (muted ? '静音' : '有声') : '离线看图'}
-          </span>
+          {current?.kind === 'video' && (
+            <span className="media-privacy-badge">{muted ? '静音' : '有声'}</span>
+          )}
           <span className="media-preview-filename" title={current?.name || title}>
             {current ? current.name : title}
           </span>

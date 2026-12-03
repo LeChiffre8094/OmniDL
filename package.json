@@ -1,6 +1,6 @@
 {
   "name": "omnidl",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "OmniDL — 高性能便携式多引擎桌面下载器 (gallery-dl / yt-dlp / HTTP)",
   "main": "dist-electron/main.js",
   "author": "OmniDL",
