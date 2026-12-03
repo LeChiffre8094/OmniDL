@@ -83,7 +83,8 @@ export function createDefaultConfig(defaultDownloadsDir: string): AppConfig {
       proxyUser: '',
       proxyPass: '',
       speedLimitEnabled: false,
-      speedLimitKBps: 0
+      speedLimitKBps: 0,
+      cookiesFromFirefox: false
     },
     appearance: {
       themePreset: 'ocean',
@@ -113,6 +114,7 @@ export function createDefaultConfig(defaultDownloadsDir: string): AppConfig {
       galleryDlPath: '',
       ytDlpPath: '',
       ffmpegPath: '',
+      aria2cPath: '',
       customRoutes: [
         {
           id: 'route-bunkr',

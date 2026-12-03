@@ -1,4 +1,4 @@
-export type EngineType = 'gallery-dl' | 'yt-dlp' | 'http';
+export type EngineType = 'gallery-dl' | 'yt-dlp' | 'http' | 'aria2';
 
 export type ProxyPolicy = 'global' | 'direct' | 'proxy';
 
@@ -69,6 +69,7 @@ export interface AppConfig {
     proxyPass: string;
     speedLimitEnabled: boolean;
     speedLimitKBps: number;
+    cookiesFromFirefox?: boolean;
   };
   appearance: {
     themePreset: 'emerald' | 'ocean' | 'violet';
@@ -93,6 +94,7 @@ export interface AppConfig {
     galleryDlPath: string;
     ytDlpPath: string;
     ffmpegPath: string;
+    aria2cPath?: string;
     customRoutes: CustomRouteRule[];
   };
   advanced: {
@@ -192,7 +194,7 @@ export interface TaskItem {
 }
 
 export interface EngineStatus {
-  name: 'gallery-dl' | 'yt-dlp' | 'ffmpeg';
+  name: 'gallery-dl' | 'yt-dlp' | 'ffmpeg' | 'aria2c';
   available: boolean;
   resolvedPath: string;
   source: 'portable' | 'bundled' | 'custom' | 'system' | 'missing';

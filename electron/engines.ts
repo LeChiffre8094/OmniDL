@@ -53,7 +53,7 @@ export class EngineManager {
   }
 
   public resolveBinary(
-    name: 'gallery-dl' | 'yt-dlp' | 'ffmpeg',
+    name: 'gallery-dl' | 'yt-dlp' | 'ffmpeg' | 'aria2c',
     config: AppConfig
   ): { path: string; source: EngineStatus['source']; viaPython?: boolean } {
     const customPath =
@@ -61,6 +61,8 @@ export class EngineManager {
         ? config.engines.galleryDlPath
         : name === 'yt-dlp'
         ? config.engines.ytDlpPath
+        : name === 'aria2c'
+        ? config.engines.aria2cPath || ''
         : config.engines.ffmpegPath;
 
     if (customPath && fs.existsSync(customPath)) {
@@ -103,7 +105,12 @@ export class EngineManager {
   }
 
   public async getAllStatuses(config: AppConfig): Promise<EngineStatus[]> {
-    const names: Array<'gallery-dl' | 'yt-dlp' | 'ffmpeg'> = ['gallery-dl', 'yt-dlp', 'ffmpeg'];
+    const names: Array<'gallery-dl' | 'yt-dlp' | 'ffmpeg' | 'aria2c'> = [
+      'gallery-dl',
+      'yt-dlp',
+      'ffmpeg',
+      'aria2c'
+    ];
     const results = await Promise.all(
       names.map(async (name) => {
         const resolved = this.resolveBinary(name, config);

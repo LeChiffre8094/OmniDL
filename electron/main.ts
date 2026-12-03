@@ -9,6 +9,7 @@ import {
   nativeImage,
   Notification,
   powerSaveBlocker,
+  session,
   shell,
   Tray
 } from 'electron';
@@ -696,6 +697,76 @@ function registerIpc(): void {
     store.saveCookiesContent(fs.readFileSync(res.filePaths[0], 'utf8'));
     return true;
   });
+  ipcMain.handle('cookies:open-login', async (_, targetUrl: string) => {
+    const safeUrl = /^https?:\/\//i.test(targetUrl || '')
+      ? targetUrl.trim()
+      : 'https://x.com/i/flow/login';
+
+    return await new Promise<{ ok: boolean; count: number; message: string }>((resolve) => {
+      const loginWin = new BrowserWindow({
+        width: 1020,
+        height: 760,
+        parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+        title: 'OmniDL 内置登录 — 登录完成后关闭此窗口即可自动提取 Cookies',
+        autoHideMenuBar: true,
+        webPreferences: {
+          partition: 'persist:omnidl-login',
+          contextIsolation: true,
+          nodeIntegration: false
+        }
+      });
+
+      loginWin.webContents.setUserAgent(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+      );
+      loginWin.loadURL(safeUrl).catch(() => {});
+
+      loginWin.on('closed', async () => {
+        try {
+          const ses = session.fromPartition('persist:omnidl-login');
+          const allCookies = await ses.cookies.get({});
+          if (!allCookies || allCookies.length === 0) {
+            resolve({ ok: false, count: 0, message: '未读取到任何登录 Cookies' });
+            return;
+          }
+
+          // Merge with existing cookies.txt preserving prior domains
+          const existing = store.getCookiesContent();
+          const lineMap = new Map<string, string>();
+          for (const rawLine of existing.split(/\r?\n/)) {
+            const trimmed = rawLine.trim();
+            if (!trimmed || trimmed.startsWith('#')) continue;
+            const parts = trimmed.split('\t');
+            if (parts.length >= 7) {
+              lineMap.set(`${parts[0]}|${parts[2]}|${parts[5]}`, trimmed);
+            }
+          }
+
+          for (const c of allCookies) {
+            const domain = c.domain || '';
+            if (!domain) continue;
+            const includeSub = domain.startsWith('.') ? 'TRUE' : 'FALSE';
+            const cookiePath = c.path || '/';
+            const secure = c.secure ? 'TRUE' : 'FALSE';
+            const exp = c.expirationDate ? Math.floor(c.expirationDate) : 1893456000;
+            const line = [domain, includeSub, cookiePath, secure, String(exp), c.name, c.value].join('\t');
+            lineMap.set(`${domain}|${cookiePath}|${c.name}`, line);
+          }
+
+          const output = ['# Netscape HTTP Cookie File', '# Exported by OmniDL Built-in Login', ...lineMap.values()].join('\n') + '\n';
+          store.saveCookiesContent(output);
+          resolve({
+            ok: true,
+            count: allCookies.length,
+            message: `已自动提取并保存 ${allCookies.length} 条 Cookies`
+          });
+        } catch (err: any) {
+          resolve({ ok: false, count: 0, message: `提取失败: ${err?.message || err}` });
+        }
+      });
+    });
+  });
+
   ipcMain.handle('cookies:export-file', async () => {
     const res = await dialog.showSaveDialog({
       defaultPath: 'cookies.txt',

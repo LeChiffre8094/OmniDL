@@ -1,4 +1,4 @@
-# OmniDL v0.11
+# OmniDL v0.12
 
 高性能、绿色便携的 Windows 多引擎桌面下载器（基于 Electron + React/Vite），原生直调 `gallery-dl`、`yt-dlp` 与内置 HTTP 下载器，解决传统打包客户端冷启动慢、插件 Cookie 丢失、网盘整目录下载卡 `0.0 KB/s` 等痛点。
 
@@ -14,7 +14,7 @@
 
 1. 将本项目推送到你的 GitHub 仓库。
 2. 打开仓库的 **Actions** 页面，选中 **Build OmniDL Windows Portable**，手动点击 **Run workflow**。
-3. 构建完成后下载产物 `OmniDL-v0.11-win-x64-portable.zip`，解压后直接双击根目录 `OmniDL.exe` 即可使用。
+3. 构建完成后下载产物 `OmniDL-v0.12-win-x64-portable.zip`，解压后直接双击根目录 `OmniDL.exe` 即可使用。
 
 ### 方式二：Windows 本地一键构建
 

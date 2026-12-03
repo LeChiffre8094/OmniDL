@@ -69,6 +69,10 @@ const api = {
   importCookiesFile: (): Promise<boolean> => ipcRenderer.invoke('cookies:import-file'),
   exportCookiesFile: (): Promise<boolean> => ipcRenderer.invoke('cookies:export-file'),
   clearCookies: (): Promise<void> => ipcRenderer.invoke('cookies:clear'),
+  openLoginCookies: (
+    targetUrl: string
+  ): Promise<{ ok: boolean; count: number; message: string }> =>
+    ipcRenderer.invoke('cookies:open-login', targetUrl),
 
   minimizeToTray: (): Promise<void> => ipcRenderer.invoke('window:minimize-tray'),
   closeWindow: (): Promise<void> => ipcRenderer.invoke('window:close'),

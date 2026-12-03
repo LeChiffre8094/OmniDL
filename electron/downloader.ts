@@ -1,6 +1,6 @@
 import { ChildProcess, execFile, spawn } from 'child_process';
 import crypto from 'crypto';
-import { session } from 'electron';
+import { net, session } from 'electron';
 import EventEmitter from 'events';
 import fs from 'fs';
 import http from 'http';
@@ -20,6 +20,74 @@ import { AppConfig, ArchiveFormat, EngineType, ProxyPolicy, TaskItem } from './t
 import { createZipArchive } from './zipper';
 
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']);
+
+const BUILTIN_BT_TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'udp://tracker.bittor.pw:1337/announce',
+  'udp://open.demonii.com:1337/announce',
+  'udp://tracker.openbittorrent.com:6969/announce',
+  'udp://tracker.tiny-vps.com:6969/announce',
+  'udp://tracker.dler.org:6969/announce',
+  'udp://opentracker.io:6969/announce',
+  'http://tracker.opentrackr.org:1337/announce',
+  'http://tracker.bt4g.com:2095/announce',
+  'https://tracker.tamersunion.org:443/announce',
+  'https://tracker.gbitt.info:443/announce',
+  'udp://explodie.org:6969/announce',
+  'udp://retracker01-msk-virt.corbina.net:80/announce'
+];
+
+let cachedTrackersStr = BUILTIN_BT_TRACKERS.join(',');
+let trackersFetchedAt = 0;
+
+async function getBtTrackersString(): Promise<string> {
+  if (Date.now() - trackersFetchedAt < 6 * 3600 * 1000 && trackersFetchedAt > 0) {
+    return cachedTrackersStr;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await net.fetch(
+      'https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt',
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (res.ok) {
+      const text = await res.text();
+      const lines = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => /^(udp|https?):\/\//i.test(l));
+      if (lines.length >= 5) {
+        cachedTrackersStr = Array.from(new Set([...lines.slice(0, 25), ...BUILTIN_BT_TRACKERS])).join(',');
+        trackersFetchedAt = Date.now();
+      }
+    }
+  } catch {
+    // keep built-in trackers cleanly
+  }
+  return cachedTrackersStr;
+}
+
+function parseAria2ProgressLine(
+  line: string
+): { downloaded?: number; total?: number; pct?: number; speed?: number; peers?: number } | null {
+  // Example: [#2089b0 1234567B/9876543B(12%) CN:15 SD:4 DL:2345678B ETA:3s]
+  const m = line.match(
+    /(\d+)B\/(\d+)B\((\d+)%\).*?(?:CN:(\d+))?.*?DL:(\d+)B/i
+  );
+  if (!m) return null;
+  return {
+    downloaded: parseInt(m[1], 10) || 0,
+    total: parseInt(m[2], 10) || 0,
+    pct: Math.min(99, parseInt(m[3], 10) || 0),
+    peers: m[4] ? parseInt(m[4], 10) : undefined,
+    speed: parseInt(m[5], 10) || 0
+  };
+}
 
 interface ActiveProcess {
   proc?: ChildProcess;
@@ -434,8 +502,13 @@ export class DownloadManager extends EventEmitter {
   } {
     const lines = rawInput
       .split(/[\r\n]+/)
-      .map((l) => l.trim())
-      .filter((l) => /^https?:\/\//i.test(l));
+      .map((l) => l.trim().replace(/^["']|["']$/g, ''))
+      .filter(
+        (l) =>
+          /^https?:\/\//i.test(l) ||
+          /^magnet:\?/i.test(l) ||
+          (/\.torrent$/i.test(l) && (fs.existsSync(l) || /^file:\/\//i.test(l)))
+      );
 
     const config = this.store.getConfig();
     const added: TaskItem[] = [];
@@ -461,7 +534,19 @@ export class DownloadManager extends EventEmitter {
       const decision = routeUrl(url, config);
       const engine = forcedEngine || decision.engine;
       const id = crypto.randomBytes(6).toString('hex');
-      const title = formatTaskDisplayTitle(identity.siteName, '', identity.linkCode);
+      let initialAlbum = '';
+      if (/^magnet:\?/i.test(url)) {
+        try {
+          const dn = new URL(url).searchParams.get('dn');
+          if (dn && dn.trim()) initialAlbum = dn.trim();
+        } catch {
+          // ignore
+        }
+      } else if (/\.torrent$/i.test(url)) {
+        const cleanPath = url.replace(/^file:\/\/\/*/i, '');
+        initialAlbum = path.basename(cleanPath, path.extname(cleanPath));
+      }
+      const title = formatTaskDisplayTitle(identity.siteName, initialAlbum, identity.linkCode);
 
       const baseDir = config.general.saveDir || this.store.paths.defaultDownloadsDir;
       const engineSub = config.general.separateByEngine ? engine : '';
@@ -473,7 +558,7 @@ export class DownloadManager extends EventEmitter {
         url,
         title,
         siteName: identity.siteName,
-        albumName: '',
+        albumName: initialAlbum,
         linkCode: identity.linkCode,
         engine,
         status: this.globalRunning ? 'queued' : 'paused',
@@ -757,8 +842,11 @@ export class DownloadManager extends EventEmitter {
     if (task.engine === 'gallery-dl') {
       this.runGalleryDl(task, config);
     } else if (task.engine === 'yt-dlp') {
-        fs.mkdirSync(task.outputDir, { recursive: true });
+      fs.mkdirSync(task.outputDir, { recursive: true });
       this.runYtDlp(task, config);
+    } else if (task.engine === 'aria2') {
+      fs.mkdirSync(task.outputDir, { recursive: true });
+      this.runAria2(task, config);
     } else {
       fs.mkdirSync(task.outputDir, { recursive: true });
       this.runDirectHttp(task, config);
@@ -826,6 +914,9 @@ export class DownloadManager extends EventEmitter {
     if (proxyPlan.proxyUrl) commonArgs.push('--proxy', proxyPlan.proxyUrl);
     if (this.store.hasCookies()) {
       commonArgs.push('--cookies', this.store.paths.cookiesPath);
+    }
+    if (config.network.cookiesFromFirefox) {
+      commonArgs.push('--cookies-from-browser', 'firefox');
     }
 
     // 1. Fast metadata probe (skipped on resume if already cached!)
@@ -1431,6 +1522,9 @@ export class DownloadManager extends EventEmitter {
     if (this.store.hasCookies()) {
       args.push('--cookies', this.store.paths.cookiesPath);
     }
+    if (config.network.cookiesFromFirefox) {
+      args.push('--cookies-from-browser', 'firefox');
+    }
 
     if (config.network.speedLimitEnabled && config.network.speedLimitKBps > 0) {
       args.push('--limit-rate', `${config.network.speedLimitKBps}K`);
@@ -1542,6 +1636,158 @@ export class DownloadManager extends EventEmitter {
         this.failTask(task, 'yt-dlp 未下载到任何文件（请点「信息」查看日志）');
       } else {
         this.failTask(task, `yt-dlp 退出码 ${code}（请点「信息」查看详细日志）`);
+      }
+    });
+  }
+
+  private async runAria2(task: TaskItem, config: AppConfig): Promise<void> {
+    const resolved = this.engines.resolveBinary('aria2c', config);
+    if (!resolved.path) {
+      this.failTask(
+        task,
+        '未找到 aria2c.exe。请在「首选项 -> 引擎与插件」指定 aria2c 路径，或重新运行构建脚本自动拉取。'
+      );
+      return;
+    }
+
+    const handle: ActiveProcess = {
+      lastBytes: 0,
+      lastTick: Date.now()
+    };
+    this.active.set(task.id, handle);
+
+    const decision = routeUrl(task.url, config);
+    const proxyPlan = await resolveEffectiveProxy(task, config, decision.proxyPolicy);
+    if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+    const isDirect = proxyPlan.mode === 'direct';
+    this.appendLog(task, `连接方式: ${proxyPlan.label}`);
+
+    const trackers = await getBtTrackersString();
+    if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+
+    const targetInput = task.url.startsWith('file://')
+      ? decodeURIComponent(task.url.replace(/^file:\/\/\/*/i, ''))
+      : task.url;
+
+    const args: string[] = [
+      '--dir',
+      task.outputDir,
+      '--seed-time=0',
+      '--enable-dht=true',
+      '--enable-dht6=false',
+      '--enable-peer-exchange=true',
+      '--bt-enable-lpd=true',
+      '--bt-max-peers=80',
+      '--bt-save-metadata=false',
+      '--follow-torrent=true',
+      '--continue=true',
+      '--allow-overwrite=true',
+      '--auto-file-renaming=false',
+      '--file-allocation=trunc',
+      '--summary-interval=1',
+      '--console-log-level=notice',
+      '--human-readable=false',
+      '--show-console-readout=true',
+      '--max-connection-per-server=8',
+      '--split=8',
+      `--bt-tracker=${trackers}`
+    ];
+
+    if (!isDirect && proxyPlan.proxyUrl) {
+      args.push(`--all-proxy=${proxyPlan.proxyUrl}`);
+    }
+    if (config.network.speedLimitEnabled && config.network.speedLimitKBps > 0) {
+      args.push(`--max-overall-download-limit=${config.network.speedLimitKBps}K`);
+    }
+    if (decision.extraArgs.trim()) {
+      args.push(...splitCliArgs(decision.extraArgs));
+    }
+
+    args.push(targetInput);
+
+    task.commandPreview = `"${resolved.path}" ${args.filter((a) => !a.startsWith('--bt-tracker=')).join(' ')} --bt-tracker=(builtin)`;
+    this.appendLog(task, `启动 aria2c BT/磁力下载 -> ${task.outputDir}`);
+    this.emit('tasks-updated', this.store.getTasks());
+
+    const proc = spawn(resolved.path, args, {
+      env: buildChildEnv(isDirect),
+      windowsHide: true
+    });
+    handle.proc = proc;
+
+    const handleAriaLine = (line: string, isErr: boolean) => {
+      if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+      const prog = parseAria2ProgressLine(line);
+      if (prog) {
+        task.status = 'downloading';
+        if (prog.downloaded !== undefined) task.downloadedBytes = prog.downloaded;
+        if (prog.total !== undefined && prog.total > 0) task.totalBytes = prog.total;
+        if (prog.pct !== undefined) {
+          task.progress = prog.pct;
+          task.progressIndeterminate = false;
+        }
+        if (prog.speed !== undefined) task.speedBytesPerSec = prog.speed;
+        if (prog.peers !== undefined) {
+          task.currentFileName = `连接节点: ${prog.peers}`;
+        }
+        if (task.startedAt) task.elapsedMs = Date.now() - task.startedAt;
+        this.emit('tasks-updated', this.store.getTasks());
+        return;
+      }
+
+      if (line.includes('Download complete:')) {
+        const completedPath = line.split('Download complete:').pop()?.trim() || '';
+        if (completedPath && !completedPath.endsWith('.torrent')) {
+          const base = path.basename(completedPath);
+          if (!task.albumName || task.albumName === task.linkCode) {
+            task.albumName = base;
+            task.title = formatTaskDisplayTitle(task.siteName, base, task.linkCode);
+          }
+        }
+      }
+      if (!line.startsWith('***') && line.trim()) {
+        this.appendLog(task, isErr ? `[stderr] ${line}` : line);
+        this.emit('tasks-updated', this.store.getTasks());
+      }
+    };
+
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      for (const l of decodeChunk(chunk).split(/[\r\n]+/).filter(Boolean)) {
+        handleAriaLine(l, false);
+      }
+    });
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      for (const l of decodeChunk(chunk).split(/[\r\n]+/).filter(Boolean)) {
+        handleAriaLine(l, true);
+      }
+    });
+
+    proc.on('error', (err) => {
+      const isCurrent = this.active.get(task.id) === handle;
+      this.cleanupActive(task.id, handle);
+      if (!isCurrent || handle.pausedByUser) return;
+      this.failTask(task, `启动 aria2c 失败: ${err.message}`);
+    });
+
+    proc.on('close', async (code) => {
+      const wasPaused = handle.pausedByUser || this.active.get(task.id) !== handle;
+      this.cleanupActive(task.id, handle);
+      if (wasPaused) return;
+
+      const stats = scanDirectoryStats(task.outputDir);
+      const mediaFiles = stats.files.filter((f) => !f.endsWith('.aria2') && !f.endsWith('.torrent'));
+      task.downloadedBytes = Math.max(task.downloadedBytes, stats.totalBytes);
+      task.fileNames = mediaFiles;
+      task.completedFiles = mediaFiles.length;
+      task.totalFiles = Math.max(1, mediaFiles.length);
+      if (stats.firstImage) task.thumbnailPath = stats.firstImage;
+
+      if (code === 0 && mediaFiles.length > 0) {
+        await this.completeTaskWithPostProcess(task, config);
+      } else if (code === 0) {
+        this.failTask(task, 'BT 任务已结束但未检测到有效文件（可能磁力元数据超时或无做种节点）');
+      } else {
+        this.failTask(task, `aria2c 退出码 ${code}（请点「信息」查看日志）`);
       }
     });
   }

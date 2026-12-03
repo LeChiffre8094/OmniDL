@@ -174,7 +174,7 @@ export default function App() {
     if (added.length > 0) {
       setUrlInput('');
     } else {
-      showToastMsg('请输入以 http:// 或 https:// 开头的有效网址');
+      showToastMsg('请输入有效网址、magnet:? 磁力链接或 .torrent 种子路径');
     }
   };
 
@@ -398,6 +398,21 @@ export default function App() {
     <div
       className="app-shell"
       style={bgStyle}
+      onDragOver={(e) => {
+        e.preventDefault();
+      }}
+      onDrop={async (e) => {
+        e.preventDefault();
+        const dropped = Array.from(e.dataTransfer.files || [])
+          .map((f: any) => String(f.path || ''))
+          .filter((p) => /\.torrent$/i.test(p));
+        if (dropped.length > 0) {
+          const added = await window.omnidl.addUrls(dropped.join('\n'), activeGroup, 'aria2');
+          if (added.length > 0) {
+            showToastMsg(`已添加 ${added.length} 个种子任务`);
+          }
+        }
+      }}
       onClick={() => {
         setOpenMenu('');
         setContextMenu(null);
@@ -501,6 +516,20 @@ export default function App() {
               }}
             >
               <span className="menu-item-left"><Upload size={14} /> 导出所选任务...</span>
+            </button>
+            <button
+              className="menu-item"
+              onClick={async () => {
+                const picked = await window.omnidl.selectFile([
+                  { name: 'BitTorrent 种子', extensions: ['torrent'] }
+                ]);
+                setOpenMenu('');
+                if (picked) {
+                  await window.omnidl.addUrls(picked, activeGroup, 'aria2');
+                }
+              }}
+            >
+              <span className="menu-item-left"><FolderOpen size={14} /> 打开 .torrent 种子...</span>
             </button>
             <button
               className="menu-item"
@@ -738,10 +767,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.11 — 原生调度 gallery-dl / yt-dlp / HTTP');
+                showToastMsg('OmniDL v0.12 — 原生调度 gallery-dl / yt-dlp / aria2 / HTTP');
               }}
             >
-              <span>关于 OmniDL v0.11</span>
+              <span>关于 OmniDL v0.12</span>
             </button>
           </div>
         )}
@@ -778,7 +807,7 @@ export default function App() {
           </button>
           <input
             className="url-input"
-            placeholder="请输入网址（支持 Gofile / Bunkr / YouTube 等，回车立即下载）"
+            placeholder="请输入网址、磁力链接 (magnet:?) 或拖入 .torrent 种子，回车立即下载"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
             onKeyDown={(e) => {
@@ -795,6 +824,7 @@ export default function App() {
             <option value="">自动路由</option>
             <option value="gallery-dl">gallery-dl</option>
             <option value="yt-dlp">yt-dlp</option>
+            <option value="aria2">aria2 (BT/磁力)</option>
             <option value="http">HTTP 直连</option>
           </select>
           {urlInput && (

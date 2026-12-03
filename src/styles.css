@@ -541,6 +541,10 @@ body,
   background: #0284c7;
 }
 
+.engine-badge.aria2 {
+  background: #d97706;
+}
+
 .progress-track {
   width: 150px;
   max-width: 40%;

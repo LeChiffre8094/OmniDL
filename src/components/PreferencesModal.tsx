@@ -168,6 +168,8 @@ export const PreferencesModal: React.FC<Props> = ({
   const [publicIp, setPublicIp] = useState('点击右侧刷新检测');
   const [checkingIp, setCheckingIp] = useState(false);
   const [cookiesText, setCookiesText] = useState<string | null>(null);
+  const [loginSiteUrl, setLoginSiteUrl] = useState('https://x.com/i/flow/login');
+  const [cookieStatusMsg, setCookieStatusMsg] = useState('');
   const [newCompTarget, setNewCompTarget] = useState('');
   const routesEndRef = useRef<HTMLDivElement>(null);
 
@@ -403,12 +405,34 @@ export const PreferencesModal: React.FC<Props> = ({
                 {matchesSearch('cookies 导入 导出') && (
                   <div className="pref-group">
                     <div className="pref-group-title">Cookies（Netscape cookies.txt，自动透传给 gallery-dl / yt-dlp）</div>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <div className="pref-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                      <select
+                        className="pref-select"
+                        style={{ minWidth: 160 }}
+                        value={loginSiteUrl}
+                        onChange={(e) => setLoginSiteUrl(e.target.value)}
+                      >
+                        <option value="https://x.com/i/flow/login">X / Twitter 登录</option>
+                        <option value="https://www.pixiv.net/">Pixiv 登录</option>
+                        <option value="https://www.instagram.com/accounts/login/">Instagram 登录</option>
+                        <option value="https://simpcity.su/">SimpCity 登录</option>
+                      </select>
+                      <button
+                        className="btn btn-primary"
+                        onClick={async () => {
+                          setCookieStatusMsg('请在弹出窗口完成登录，关闭窗口后将自动提取...');
+                          const res = await window.omnidl.openLoginCookies(loginSiteUrl);
+                          setCookieStatusMsg(res.message);
+                        }}
+                      >
+                        内置窗口登录提取
+                      </button>
                       <button className="btn" onClick={handleViewCookies}>查看 / 编辑</button>
                       <button
                         className="btn"
                         onClick={async () => {
-                          await window.omnidl.importCookiesFile();
+                          const ok = await window.omnidl.importCookiesFile();
+                          if (ok) setCookieStatusMsg('已导入外部 cookies.txt');
                         }}
                       >
                         导入 cookies.txt...
@@ -426,10 +450,27 @@ export const PreferencesModal: React.FC<Props> = ({
                         onClick={async () => {
                           await window.omnidl.clearCookies();
                           setCookiesText(null);
+                          setCookieStatusMsg('已清空 Cookies');
                         }}
                       >
                         重置
                       </button>
+                    </div>
+                    {cookieStatusMsg && (
+                      <div style={{ fontSize: 12, color: 'var(--accent)' }}>{cookieStatusMsg}</div>
+                    )}
+                    <div className="pref-row" style={{ marginTop: 4 }}>
+                      <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+                        自动附带读取本机 Firefox Cookies（仅 Firefox 有效，Chrome 请用上方内置登录）
+                      </span>
+                      <button
+                        className={`switch ${config.network.cookiesFromFirefox ? 'on' : ''}`}
+                        onClick={() =>
+                          updateSection('network', {
+                            cookiesFromFirefox: !config.network.cookiesFromFirefox
+                          })
+                        }
+                      />
                     </div>
                     {cookiesText !== null && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -836,11 +877,13 @@ export const PreferencesModal: React.FC<Props> = ({
                     </button>
                   </div>
                   {engines.map((eng) => {
-                    const key =
+                    const key: 'galleryDlPath' | 'ytDlpPath' | 'ffmpegPath' | 'aria2cPath' =
                       eng.name === 'gallery-dl'
                         ? 'galleryDlPath'
                         : eng.name === 'yt-dlp'
                         ? 'ytDlpPath'
+                        : eng.name === 'aria2c'
+                        ? 'aria2cPath'
                         : 'ffmpegPath';
                     return (
                       <div

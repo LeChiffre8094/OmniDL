@@ -4,7 +4,7 @@ $BinDir = Join-Path $RootDir "bin"
 $PyDir = Join-Path $BinDir "python"
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
-$Headers = @{ "User-Agent" = "OmniDL-Builder/0.11" }
+$Headers = @{ "User-Agent" = "OmniDL-Builder/0.12" }
 
 Write-Host "==> 正在构建 OmniDL 免解压便携 Python 引擎环境到 $BinDir ..." -ForegroundColor Green
 
@@ -59,6 +59,25 @@ if (-not (Test-Path $ffmpegPath)) {
     Remove-Item -Recurse -Force $tmpExtract -ErrorAction SilentlyContinue
 } else {
     Write-Host "[4/4] ffmpeg.exe 已存在，跳过下载。"
+}
+
+# 4. aria2c.exe (official Windows 64-bit portable release for zero-censorship BT / magnet)
+$aria2Path = Join-Path $BinDir "aria2c.exe"
+if (-not (Test-Path $aria2Path)) {
+    Write-Host "[5/5] 下载并解压 aria2c.exe (BT/磁力引擎) ..."
+    $ariaZip = Join-Path $env:TEMP "omnidl-aria2.zip"
+    $ariaExtract = Join-Path $env:TEMP "omnidl-aria2-extract"
+    Invoke-WebRequest -Uri "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip" -OutFile $ariaZip -Headers $Headers -UseBasicParsing
+    if (Test-Path $ariaExtract) { Remove-Item -Recurse -Force $ariaExtract }
+    Expand-Archive -Path $ariaZip -DestinationPath $ariaExtract -Force
+    $foundAria = Get-ChildItem -Path $ariaExtract -Filter "aria2c.exe" -Recurse | Select-Object -First 1
+    if ($foundAria) {
+        Copy-Item $foundAria.FullName -Destination $aria2Path -Force
+    }
+    Remove-Item -Force $ariaZip -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $ariaExtract -ErrorAction SilentlyContinue
+} else {
+    Write-Host "[5/5] aria2c.exe 已存在，跳过下载。"
 }
 
 Write-Host "==> 便携免解压引擎已全部就绪：" -ForegroundColor Cyan

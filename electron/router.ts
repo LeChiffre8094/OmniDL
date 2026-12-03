@@ -295,6 +295,24 @@ export interface ParsedUrlIdentity {
 
 export function parseUrlIdentity(rawUrl: string): ParsedUrlIdentity {
   const trimmed = rawUrl.trim();
+  if (/^magnet:\?/i.test(trimmed)) {
+    const hashMatch = trimmed.match(/xt=urn:btih:([a-zA-Z0-9]+)/i);
+    const linkCode = hashMatch ? hashMatch[1].slice(0, 12).toLowerCase() : 'magnet';
+    return {
+      siteName: 'torrent',
+      linkCode,
+      normalizedKey: `torrent:${hashMatch ? hashMatch[1].toLowerCase() : trimmed.toLowerCase()}`
+    };
+  }
+  if (/\.torrent$/i.test(trimmed)) {
+    const cleanName = trimmed.replace(/^file:\/\/\/*/i, '').split(/[\\/]/).pop() || 'torrent';
+    const base = cleanName.replace(/\.torrent$/i, '');
+    return {
+      siteName: 'torrent',
+      linkCode: base.slice(0, 16),
+      normalizedKey: `torrent:${trimmed.toLowerCase()}`
+    };
+  }
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
@@ -344,6 +362,10 @@ export function formatTaskDisplayTitle(
 export function routeUrl(rawUrl: string, config: AppConfig): RouteDecision {
   const trimmed = rawUrl.trim();
   const lower = trimmed.toLowerCase();
+
+  if (lower.startsWith('magnet:?') || lower.endsWith('.torrent')) {
+    return { engine: 'aria2', extraArgs: '', proxyPolicy: 'global', matchedRuleName: 'BitTorrent' };
+  }
 
   let host = '';
   let pathname = '';
