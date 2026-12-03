@@ -1,12 +1,13 @@
 import { ChildProcess, execFile, spawn } from 'child_process';
 import crypto from 'crypto';
+import { session } from 'electron';
 import EventEmitter from 'events';
 import fs from 'fs';
 import http from 'http';
 import https from 'https';
 import path from 'path';
 import { EngineManager } from './engines';
-import { discoverFilesterSubfolders, FilesterDiscoveryResult, probeBunkrAlbumHtml, probeGenericAlbumHtml, probePixeldrainList, runNativeFilesterFallback } from './filester';
+import { discoverFilesterSubfolders, FilesterDiscoveryResult, probeBunkrAlbumHtml, probeGenericAlbumHtml, probePixeldrainFile, probePixeldrainList, runNativeFilesterFallback } from './filester';
 import { WarmWorkerPool } from './workerPool';
 import {
   formatTaskDisplayTitle,
@@ -15,7 +16,7 @@ import {
   sanitizeFolderName
 } from './router';
 import { StoreManager } from './store';
-import { AppConfig, ArchiveFormat, EngineType, TaskItem } from './types';
+import { AppConfig, ArchiveFormat, EngineType, ProxyPolicy, TaskItem } from './types';
 import { createZipArchive } from './zipper';
 
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']);
@@ -49,10 +50,14 @@ function splitCliArgs(argString: string): string[] {
   return args;
 }
 
-function buildProxyUrl(config: AppConfig): string | null {
-  const mode = config.network.proxyMode || (config.network.proxyEnabled ? 'custom' : 'system');
-  if (mode === 'direct') return '';
-  if (mode !== 'custom' || !config.network.proxyHost.trim()) return null;
+interface ResolvedProxyPlan {
+  mode: 'direct' | 'proxy';
+  proxyUrl: string | null;
+  label: string;
+}
+
+function buildCustomProxyUrl(config: AppConfig): string | null {
+  if (!config.network.proxyHost.trim()) return null;
   const proto = config.network.proxyProtocol || 'http';
   const auth = config.network.proxyUser.trim()
     ? `${encodeURIComponent(config.network.proxyUser.trim())}:${encodeURIComponent(
@@ -62,6 +67,88 @@ function buildProxyUrl(config: AppConfig): string | null {
   return `${proto}://${auth}${config.network.proxyHost.trim()}:${config.network.proxyPort || 7897}`;
 }
 
+function parseElectronProxyString(proxyStr: string): string | null {
+  if (!proxyStr) return null;
+  for (const part of proxyStr.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed || /^DIRECT$/i.test(trimmed)) continue;
+    const m = trimmed.match(/^(PROXY|HTTP|HTTPS|SOCKS5|SOCKS4|SOCKS)\s+(.+)$/i);
+    if (!m) continue;
+    const kind = m[1].toUpperCase();
+    const hostPort = m[2].trim();
+    if (!hostPort) continue;
+    if (kind === 'SOCKS5' || kind === 'SOCKS') return `socks5://${hostPort}`;
+    if (kind === 'SOCKS4') return `socks4://${hostPort}`;
+    if (kind === 'HTTPS') return `https://${hostPort}`;
+    return `http://${hostPort}`;
+  }
+  return null;
+}
+
+async function resolveSystemProxyForUrl(targetUrl: string): Promise<string | null> {
+  try {
+    const raw = await session.defaultSession.resolveProxy(targetUrl);
+    return parseElectronProxyString(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveEffectiveProxy(
+  task: TaskItem,
+  config: AppConfig,
+  rulePolicy: ProxyPolicy = 'global'
+): Promise<ResolvedProxyPlan> {
+  const globalMode =
+    config.network.proxyMode || (config.network.proxyEnabled ? 'custom' : 'system');
+  const customUrl = buildCustomProxyUrl(config);
+
+  // Priority: task.proxyOverride > route rule proxyPolicy > global proxyMode
+  const override: ProxyPolicy | undefined =
+    task.proxyOverride && task.proxyOverride !== 'global'
+      ? task.proxyOverride
+      : rulePolicy !== 'global'
+      ? rulePolicy
+      : undefined;
+
+  if (override === 'direct') {
+    const src = task.proxyOverride === 'direct' ? '单任务覆盖' : '网盘路由规则';
+    return { mode: 'direct', proxyUrl: '', label: `强制直连 (${src})` };
+  }
+
+  if (override === 'proxy') {
+    const src = task.proxyOverride === 'proxy' ? '单任务覆盖' : '网盘路由规则';
+    if (globalMode === 'custom' && customUrl) {
+      return { mode: 'proxy', proxyUrl: customUrl, label: `代理 ${customUrl} (${src})` };
+    }
+    const sysProxy = await resolveSystemProxyForUrl(task.url);
+    if (sysProxy) {
+      return { mode: 'proxy', proxyUrl: sysProxy, label: `系统代理 ${sysProxy} (${src})` };
+    }
+    if (customUrl) {
+      return { mode: 'proxy', proxyUrl: customUrl, label: `备用代理 ${customUrl} (${src})` };
+    }
+    return { mode: 'direct', proxyUrl: null, label: `未检测到可用系统/自定义代理 (${src})` };
+  }
+
+  if (globalMode === 'direct') {
+    return { mode: 'direct', proxyUrl: '', label: '全局强制直连' };
+  }
+
+  if (globalMode === 'custom') {
+    if (customUrl) {
+      return { mode: 'proxy', proxyUrl: customUrl, label: `自定义代理 ${customUrl}` };
+    }
+    return { mode: 'direct', proxyUrl: null, label: '自定义代理未填写主机，回退直连' };
+  }
+
+  // globalMode === 'system'
+  const sysProxy = await resolveSystemProxyForUrl(task.url);
+  if (sysProxy) {
+    return { mode: 'proxy', proxyUrl: sysProxy, label: `跟随系统代理 (${sysProxy})` };
+  }
+  return { mode: 'direct', proxyUrl: null, label: '跟随系统代理 (当前为直连)' };
+}
 
 const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
 const gb18030Decoder = new TextDecoder('gb18030');
@@ -78,9 +165,8 @@ function decodeChunk(chunk: Buffer): string {
   }
 }
 
-function buildWorkerEnvPatch(config: AppConfig): Record<string, string | null> {
-  const mode = config.network.proxyMode || (config.network.proxyEnabled ? 'custom' : 'system');
-  if (mode === 'direct') {
+function buildWorkerEnvPatch(isDirect: boolean): Record<string, string | null> {
+  if (isDirect) {
     return {
       HTTP_PROXY: null,
       HTTPS_PROXY: null,
@@ -91,18 +177,17 @@ function buildWorkerEnvPatch(config: AppConfig): Record<string, string | null> {
       NO_PROXY: '*'
     };
   }
-  return {};
+  return { NO_PROXY: null };
 }
 
-function buildChildEnv(config: AppConfig): NodeJS.ProcessEnv {
+function buildChildEnv(isDirect: boolean): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PYTHONUNBUFFERED: '1',
     PYTHONIOENCODING: 'utf-8',
     PYTHONUTF8: '1'
   };
-  const mode = config.network.proxyMode || (config.network.proxyEnabled ? 'custom' : 'system');
-  if (mode === 'direct') {
+  if (isDirect) {
     delete env.HTTP_PROXY;
     delete env.HTTPS_PROXY;
     delete env.ALL_PROXY;
@@ -125,14 +210,19 @@ function parseSizeToBytes(numStr: string, unitStr: string): number {
   return val;
 }
 
-function parseGalleryProgressLine(line: string): { pct?: number; speedBytes?: number } | null {
+function parseGalleryProgressLine(
+  line: string
+): { pct?: number; speedBytes?: number; curBytes?: number; totBytes?: number } | null {
   const m = line.match(
     /(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|KiB|MiB|GiB)\s*\/\s*(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|KiB|MiB|GiB)(?:[^\d]*(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|KiB|MiB|GiB)\/s)?/i
   );
   if (!m) return null;
-  const cur = parseSizeToBytes(m[1], m[2]);
-  const tot = parseSizeToBytes(m[3], m[4]);
-  const out: { pct?: number; speedBytes?: number } = {};
+  const cur = Math.round(parseSizeToBytes(m[1], m[2]));
+  const tot = Math.round(parseSizeToBytes(m[3], m[4]));
+  const out: { pct?: number; speedBytes?: number; curBytes?: number; totBytes?: number } = {
+    curBytes: cur,
+    totBytes: tot
+  };
   if (tot > 0) out.pct = Math.min(99, Math.max(1, Math.round((cur / tot) * 100)));
   if (m[5] && m[6]) out.speedBytes = Math.round(parseSizeToBytes(m[5], m[6]));
   return out;
@@ -166,12 +256,21 @@ function scanDirectoryStats(dir: string): {
         walk(full);
       } else if (entry.isFile()) {
         try {
+          if (entry.name.startsWith('.omnidl-archive') || entry.name.endsWith('.ytdl')) {
+            continue;
+          }
           const st = fs.statSync(full);
+          if (entry.name.endsWith('.omnidl.part')) {
+            // Multi-thread pre-allocated sparse/full file: never count pre-allocated size as downloadedBytes
+            activePartName = entry.name.replace(/\.omnidl\.part$/, '');
+            activePartBytes = 0;
+            continue;
+          }
           totalBytes += st.size;
           if (entry.name.endsWith('.part')) {
-            activePartName = entry.name.replace(/(?:\.omnidl)?\.part$/, '');
+            activePartName = entry.name.replace(/\.part$/, '');
             activePartBytes = st.size;
-          } else if (!entry.name.endsWith('.ytdl') && !entry.name.startsWith('.omnidl-archive')) {
+          } else {
             const rel = path.relative(dir, full);
             files.push(rel);
             if (!firstImage && IMAGE_EXTS.has(path.extname(entry.name).toLowerCase())) {
@@ -282,18 +381,19 @@ export class DownloadManager extends EventEmitter {
     engine: 'gallery-dl' | 'yt-dlp',
     resolved: { path: string; viaPython?: boolean },
     args: string[],
-    config: AppConfig
+    config: AppConfig,
+    isDirect: boolean
   ): ChildProcess {
     if (resolved.viaPython) {
-      const warmProc = this.workerPool.dispatch(engine, args, buildWorkerEnvPatch(config), config.network.maxThreadsPerTask || 4);
+      const warmProc = this.workerPool.dispatch(engine, args, buildWorkerEnvPatch(isDirect), config.network.maxThreadsPerTask || 4);
       if (warmProc) return warmProc;
       const mod = engine === 'gallery-dl' ? 'gallery_dl' : 'yt_dlp';
       return spawn(resolved.path, ['-u', '-m', mod, ...args], {
-        env: buildChildEnv(config),
+        env: buildChildEnv(isDirect),
         windowsHide: true
       });
     }
-    return spawn(resolved.path, args, { env: buildChildEnv(config), windowsHide: true });
+    return spawn(resolved.path, args, { env: buildChildEnv(isDirect), windowsHide: true });
   }
 
   public isGlobalRunning(): boolean {
@@ -521,6 +621,21 @@ export class DownloadManager extends EventEmitter {
     setTimeout(() => this.pumpQueue(), 300);
   }
 
+  public retryTaskWithProxy(taskId: string, proxyOverride: ProxyPolicy): void {
+    const tasks = this.store.getTasks();
+    const task = tasks.find((t) => t.id === taskId);
+    if (!task) return;
+    task.proxyOverride = proxyOverride === 'global' ? undefined : proxyOverride;
+    const modeLabel =
+      proxyOverride === 'proxy'
+        ? '强制走代理'
+        : proxyOverride === 'direct'
+        ? '强制直连'
+        : '跟随全局';
+    this.appendLog(task, `单任务网络模式切换为: ${modeLabel}`);
+    this.restartTask(taskId);
+  }
+
   public restartAllUnfinished(): void {
     const tasks = this.store.getTasks();
     for (const t of tasks) {
@@ -615,7 +730,8 @@ export class DownloadManager extends EventEmitter {
   private probeGalleryMetadata(
     resolved: { path: string; viaPython?: boolean },
     baseArgs: string[],
-    url: string
+    url: string,
+    isDirect: boolean
   ): Promise<GalleryProbeMeta> {
     return new Promise((resolve) => {
       const probeArgs = resolved.viaPython
@@ -628,7 +744,7 @@ export class DownloadManager extends EventEmitter {
           timeout: 12000,
           maxBuffer: 8 * 1024 * 1024,
           windowsHide: true,
-          env: buildChildEnv(this.store.getConfig())
+          env: buildChildEnv(isDirect)
         },
         (err, stdout) => {
           if (err || !stdout) {
@@ -658,15 +774,19 @@ export class DownloadManager extends EventEmitter {
     };
     this.active.set(task.id, handle);
 
+    const decision = routeUrl(task.url, config);
+    const extraCliArgs = decision.extraArgs.trim() ? splitCliArgs(decision.extraArgs) : [];
+
+    const proxyPlan = await resolveEffectiveProxy(task, config, decision.proxyPolicy);
+    if (handle.pausedByUser) return;
+    const isDirect = proxyPlan.mode === 'direct';
+    this.appendLog(task, `连接方式: ${proxyPlan.label}`);
+
     const commonArgs: string[] = [];
-    const proxy = buildProxyUrl(config);
-    if (proxy) commonArgs.push('--proxy', proxy);
+    if (proxyPlan.proxyUrl) commonArgs.push('--proxy', proxyPlan.proxyUrl);
     if (this.store.hasCookies()) {
       commonArgs.push('--cookies', this.store.paths.cookiesPath);
     }
-
-    const decision = routeUrl(task.url, config);
-    const extraCliArgs = decision.extraArgs.trim() ? splitCliArgs(decision.extraArgs) : [];
 
     // 1. Fast metadata probe (skipped on resume if already cached!)
     const hasCachedSubs = Array.isArray(task.cachedSubfolders) && task.cachedSubfolders.length > 0;
@@ -698,7 +818,9 @@ export class DownloadManager extends EventEmitter {
         task.siteName === 'goonbox';
 
       if (task.siteName === 'pixeldrain') {
-        const pd = await probePixeldrainList(task.url);
+        const pd = /\/l\//i.test(task.url)
+          ? await probePixeldrainList(task.url)
+          : await probePixeldrainFile(task.url);
         if (pd.albumName) probed.albumName = pd.albumName;
         if (pd.totalFiles) probed.totalFiles = pd.totalFiles;
         if (pd.fileSizes) probed.fileSizes = pd.fileSizes;
@@ -719,7 +841,7 @@ export class DownloadManager extends EventEmitter {
       // Only invoke gallery-dl -j if not a fast-native site OR native probe couldn't get title/count
       if (!fastNativeSite || (!probed.albumName && !probed.totalFiles)) {
         const [gdlProbed, genericHtml] = await Promise.all([
-          this.probeGalleryMetadata(resolved, [...commonArgs, ...extraCliArgs], task.url),
+          this.probeGalleryMetadata(resolved, [...commonArgs, ...extraCliArgs], task.url, isDirect),
           !fastNativeSite
             ? probeGenericAlbumHtml(task.url, task.siteName, task.linkCode)
             : Promise.resolve<{ albumName?: string; totalFiles?: number }>({})
@@ -759,6 +881,10 @@ export class DownloadManager extends EventEmitter {
     if (probed.albumName) task.albumName = probed.albumName;
     if (probed.linkCode && !task.linkCode) task.linkCode = probed.linkCode;
     if (probed.totalFiles && probed.totalFiles > 0) task.totalFiles = probed.totalFiles;
+    if (probed.fileSizes) {
+      const knownSum = Object.values(probed.fileSizes).reduce((acc, s) => acc + (s || 0), 0);
+      if (knownSum > task.totalBytes) task.totalBytes = knownSum;
+    }
 
     // Update display title & folder name to: [site] albumName (linkCode)
     const nextTitle = formatTaskDisplayTitle(task.siteName, task.albumName, task.linkCode);
@@ -803,6 +929,8 @@ export class DownloadManager extends EventEmitter {
       'output.progress=true',
       '-o',
       'downloader.progress=0.5',
+      '-o',
+      'downloader.http.timeout=12',
       '--retries',
       '5',
       ...commonArgs
@@ -847,8 +975,6 @@ export class DownloadManager extends EventEmitter {
     }
 
     if (extraCliArgs.length > 0) args.push(...extraCliArgs);
-
-    const env = buildChildEnv(config);
 
     // If Filester root contains nested subfolders, run gallery-dl for each discovered subfolder preserving hierarchy
     if (task.siteName === 'filester' && filesterInfo.subfolders.length > 0) {
@@ -941,7 +1067,7 @@ export class DownloadManager extends EventEmitter {
           this.emit('tasks-updated', this.store.getTasks());
 
           const subExitCode = await new Promise<number>((resolveSub) => {
-            const subProc = this.spawnEngineProcess('gallery-dl', resolved, subArgs, config);
+            const subProc = this.spawnEngineProcess('gallery-dl', resolved, subArgs, config, isDirect);
             handle.procs!.push(subProc);
             const onSubOut = (chunk: Buffer, isErr: boolean) => {
               if (handle.pausedByUser) return;
@@ -1015,10 +1141,11 @@ export class DownloadManager extends EventEmitter {
     task.commandPreview = `"${resolved.path}" ${args.join(' ')}`;
     this.appendLog(task, `启动命令: ${task.commandPreview}`);
 
-    const proc = this.spawnEngineProcess('gallery-dl', resolved, args, config);
+    const proc = this.spawnEngineProcess('gallery-dl', resolved, args, config, isDirect);
     handle.proc = proc;
 
     let singleLivePct: number | null = null;
+    let singleLiveCurBytes = 0;
     handle.pollTimer = setInterval(() => {
       if (handle.pausedByUser) return;
       const now = Date.now();
@@ -1029,7 +1156,7 @@ export class DownloadManager extends EventEmitter {
       if (task.status === 'parsing' && (stats.totalBytes > 0 || stats.activePartName || stats.files.length > 0)) {
         task.status = 'downloading';
       }
-      task.downloadedBytes = stats.totalBytes;
+      task.downloadedBytes = stats.totalBytes + (singleLiveCurBytes > 0 ? singleLiveCurBytes : 0);
       if (deltaBytes > 0) {
         task.speedBytesPerSec = Math.round(deltaBytes / dtSec);
         handle.lastSpeedUpdateAt = now;
@@ -1082,6 +1209,14 @@ export class DownloadManager extends EventEmitter {
             task.progress = prog.pct;
             task.progressIndeterminate = false;
           }
+          if (prog.curBytes !== undefined) {
+            singleLiveCurBytes = prog.curBytes;
+            const diskStats = scanDirectoryStats(task.outputDir);
+            task.downloadedBytes = diskStats.totalBytes + prog.curBytes;
+          }
+          if (prog.totBytes && prog.totBytes > 0) {
+            task.totalBytes = Math.max(task.totalBytes, prog.totBytes);
+          }
           if (prog.speedBytes !== undefined) {
             task.speedBytesPerSec = prog.speedBytes;
             handle.lastSpeedUpdateAt = Date.now();
@@ -1095,6 +1230,7 @@ export class DownloadManager extends EventEmitter {
         if (trimmed && !isErr && (trimmed.includes(path.sep) || trimmed.includes('/'))) {
           task.currentFileName = path.basename(trimmed);
           singleLivePct = null;
+          singleLiveCurBytes = 0;
         }
       }
       this.emit('tasks-updated', this.store.getTasks());
@@ -1179,7 +1315,7 @@ export class DownloadManager extends EventEmitter {
     });
   }
 
-  private runYtDlp(task: TaskItem, config: AppConfig): void {
+  private async runYtDlp(task: TaskItem, config: AppConfig): Promise<void> {
     const resolved = this.engines.resolveBinary('yt-dlp', config);
     if (!resolved.path) {
       this.failTask(
@@ -1188,6 +1324,18 @@ export class DownloadManager extends EventEmitter {
       );
       return;
     }
+
+    const handle: ActiveProcess = {
+      lastBytes: 0,
+      lastTick: Date.now()
+    };
+    this.active.set(task.id, handle);
+
+    const decision = routeUrl(task.url, config);
+    const proxyPlan = await resolveEffectiveProxy(task, config, decision.proxyPolicy);
+    if (handle.pausedByUser) return;
+    const isDirect = proxyPlan.mode === 'direct';
+    this.appendLog(task, `连接方式: ${proxyPlan.label}`);
 
     const ffmpeg = this.engines.resolveBinary('ffmpeg', config);
     const yt = config.sites.youtube;
@@ -1215,8 +1363,11 @@ export class DownloadManager extends EventEmitter {
       args.push('--ffmpeg-location', path.dirname(ffmpeg.path));
     }
 
-    const proxy = buildProxyUrl(config);
-    if (proxy !== null) args.push('--proxy', proxy);
+    if (isDirect) {
+      args.push('--proxy', '');
+    } else if (proxyPlan.proxyUrl) {
+      args.push('--proxy', proxyPlan.proxyUrl);
+    }
 
     if (this.store.hasCookies()) {
       args.push('--cookies', this.store.paths.cookiesPath);
@@ -1245,7 +1396,6 @@ export class DownloadManager extends EventEmitter {
     if (yt.addChapters) args.push('--embed-chapters');
     if (!yt.setModifiedToUploadDate) args.push('--no-mtime');
 
-    const decision = routeUrl(task.url, config);
     if (decision.extraArgs.trim()) {
       args.push(...splitCliArgs(decision.extraArgs));
     }
@@ -1255,13 +1405,8 @@ export class DownloadManager extends EventEmitter {
     task.commandPreview = `"${resolved.path}" ${args.join(' ')}`;
     this.appendLog(task, `启动命令: ${task.commandPreview}`);
 
-    const proc = this.spawnEngineProcess('yt-dlp', resolved, args, config);
-    const handle: ActiveProcess = {
-      proc,
-      lastBytes: 0,
-      lastTick: Date.now()
-    };
-    this.active.set(task.id, handle);
+    const proc = this.spawnEngineProcess('yt-dlp', resolved, args, config, isDirect);
+    handle.proc = proc;
 
     const handleLine = (line: string, isErr: boolean) => {
       if (handle.pausedByUser) return;

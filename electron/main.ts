@@ -332,6 +332,9 @@ function registerIpc(): void {
   ipcMain.handle('tasks:pause', (_, id: string) => downloader.pauseTask(id));
   ipcMain.handle('tasks:resume', (_, id: string) => downloader.resumeTask(id));
   ipcMain.handle('tasks:restart', (_, id: string) => downloader.restartTask(id));
+  ipcMain.handle('tasks:retry-with-proxy', (_, { id, proxyOverride }) =>
+    downloader.retryTaskWithProxy(id, proxyOverride)
+  );
   ipcMain.handle('tasks:restart-unfinished', () => downloader.restartAllUnfinished());
   ipcMain.handle('tasks:remove', (_, { ids, deleteFiles }) =>
     downloader.removeTasks(ids, deleteFiles, (p) => shell.trashItem(p))

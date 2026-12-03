@@ -117,6 +117,8 @@ export const TaskCard: React.FC<Props> = ({
             {task.pinned && <Pin size={13} color="var(--accent)" />}
             {task.locked && <Lock size={13} color="var(--text-muted)" />}
             {task.siteName && <span className="site-pill">{task.siteName}</span>}
+            {task.proxyOverride === 'proxy' && <span className="proxy-pill proxy">代理</span>}
+            {task.proxyOverride === 'direct' && <span className="proxy-pill direct">直连</span>}
             <span
               className={titleClass}
               title={
@@ -177,7 +179,11 @@ export const TaskCard: React.FC<Props> = ({
             </div>
             <span className="task-count">
               {countText} · {STATUS_LABEL[task.status]}
-              {task.downloadedBytes > 0 ? ` (${formatBytes(task.downloadedBytes)})` : ''}
+              {task.downloadedBytes > 0 || task.totalBytes > 0
+                ? task.totalBytes > 0 && task.status !== 'completed'
+                  ? ` (${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)})`
+                  : ` (${formatBytes(task.downloadedBytes)})`
+                : ''}
               {task.currentFileName && isRunning ? ` · ${task.currentFileName}` : ''}
             </span>
           </div>

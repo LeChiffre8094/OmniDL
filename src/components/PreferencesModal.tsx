@@ -21,7 +21,8 @@ import {
   CompressionRule,
   CustomRouteRule,
   EngineStatus,
-  EngineType
+  EngineType,
+  ProxyPolicy
 } from '../types';
 
 type TabId =
@@ -121,6 +122,7 @@ export const PreferencesModal: React.FC<Props> = ({
         name: '自定义网盘/站点规则',
         domainPattern: 'example.com',
         engine: 'gallery-dl',
+        proxyPolicy: 'global',
         extraArgs: '',
         enabled: true
       }
@@ -836,6 +838,24 @@ export const PreferencesModal: React.FC<Props> = ({
                           <option value="gallery-dl">gallery-dl</option>
                           <option value="yt-dlp">yt-dlp</option>
                           <option value="http">HTTP 直连</option>
+                        </select>
+                        <select
+                          className="pref-select"
+                          title="该网盘规则的代理分流策略"
+                          value={route.proxyPolicy || 'global'}
+                          onChange={(e) =>
+                            updateSection('engines', {
+                              customRoutes: config.engines.customRoutes.map((r) =>
+                                r.id === route.id
+                                  ? { ...r, proxyPolicy: e.target.value as ProxyPolicy }
+                                  : r
+                              )
+                            })
+                          }
+                        >
+                          <option value="global">跟随全局代理</option>
+                          <option value="direct">强制直连</option>
+                          <option value="proxy">强制走代理</option>
                         </select>
                         <button
                           className="icon-btn"

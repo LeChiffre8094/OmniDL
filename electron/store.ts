@@ -115,19 +115,12 @@ export function createDefaultConfig(defaultDownloadsDir: string): AppConfig {
       ffmpegPath: '',
       customRoutes: [
         {
-          id: 'route-gofile',
-          name: 'Gofile 网盘整文件夹',
-          domainPattern: 'gofile.io',
-          engine: 'gallery-dl',
-          extraArgs: '',
-          enabled: true
-        },
-        {
           id: 'route-bunkr',
           name: 'Bunkr 网盘整文件夹',
-          domainPattern: 'bunkr.,bunkrr.',
+          domainPattern: 'bunkr.,bunkrr.,bunkr-albums.,balbums.',
           engine: 'gallery-dl',
-          extraArgs: '-o domain=bunkr.cr',
+          proxyPolicy: 'global',
+          extraArgs: '-o extractor.bunkr.tlds=true -o domain=bunkr.cr',
           enabled: true
         },
         {
@@ -135,14 +128,79 @@ export function createDefaultConfig(defaultDownloadsDir: string): AppConfig {
           name: 'Filester 网盘',
           domainPattern: 'filester.',
           engine: 'gallery-dl',
+          proxyPolicy: 'global',
+          extraArgs: '',
+          enabled: true
+        },
+        {
+          id: 'route-gofile',
+          name: 'GoFile 网盘整文件夹',
+          domainPattern: 'gofile.io',
+          engine: 'gallery-dl',
+          proxyPolicy: 'global',
+          extraArgs: '-o extractor.gofile.recursive=true',
+          enabled: true
+        },
+        {
+          id: 'route-pixeldrain',
+          name: 'Pixeldrain 网盘',
+          domainPattern: 'pixeldrain.,pixeldra.in',
+          engine: 'gallery-dl',
+          proxyPolicy: 'global',
           extraArgs: '',
           enabled: true
         },
         {
           id: 'route-cyberdrop',
-          name: 'Cyberdrop / Pixeldrain',
-          domainPattern: 'cyberdrop.,cyberfile.me,pixeldrain.com,erome.com,buzzheavier.com',
+          name: 'Cyberdrop 网盘',
+          domainPattern: 'cyberdrop.',
           engine: 'gallery-dl',
+          proxyPolicy: 'global',
+          extraArgs: '',
+          enabled: true
+        },
+        {
+          id: 'route-cyberfile',
+          name: 'CyberFile 网盘',
+          domainPattern: 'cyberfile.',
+          engine: 'gallery-dl',
+          proxyPolicy: 'global',
+          extraArgs: '',
+          enabled: true
+        },
+        {
+          id: 'route-goonbox',
+          name: 'GoonBox / JPG5 图床',
+          domainPattern: 'goonbox.,jpg5.,jpg6.,jpg7.,host.church,jpeg.pet,cuckcapital.cr',
+          engine: 'gallery-dl',
+          proxyPolicy: 'global',
+          extraArgs: '',
+          enabled: true
+        },
+        {
+          id: 'route-saint',
+          name: 'TurboVid / Saint 视频',
+          domainPattern: 'turbo.cr,turbovid.cr,saint2.,saint.',
+          engine: 'gallery-dl',
+          proxyPolicy: 'global',
+          extraArgs: '',
+          enabled: true
+        },
+        {
+          id: 'route-buzzheavier',
+          name: 'BuzzHeavier / FileDitch',
+          domainPattern: 'buzzheavier.,bzzhr.,fuckingfast.,fileditch,theditch.st',
+          engine: 'gallery-dl',
+          proxyPolicy: 'global',
+          extraArgs: '',
+          enabled: true
+        },
+        {
+          id: 'route-youtube',
+          name: 'YouTube 视频',
+          domainPattern: 'youtube.com,youtu.be',
+          engine: 'yt-dlp',
+          proxyPolicy: 'global',
           extraArgs: '',
           enabled: true
         }
@@ -240,7 +298,33 @@ export class StoreManager {
     }
     try {
       const raw = JSON.parse(fs.readFileSync(this.paths.configPath, 'utf-8'));
-      return deepMerge(defaults, raw);
+      const merged = deepMerge(defaults, raw);
+      const existingRoutes = Array.isArray(merged.engines?.customRoutes)
+        ? merged.engines.customRoutes
+        : [];
+      const normalized = existingRoutes.map((r) => {
+        // Upgrade unmodified legacy v0.07 bundled route so per-host proxy rules work cleanly
+        if (
+          r.id === 'route-cyberdrop' &&
+          r.domainPattern === 'cyberdrop.,cyberfile.me,pixeldrain.com,erome.com,buzzheavier.com'
+        ) {
+          return {
+            ...r,
+            name: 'Cyberdrop 网盘',
+            domainPattern: 'cyberdrop.',
+            proxyPolicy: r.proxyPolicy || 'global'
+          };
+        }
+        return { ...r, proxyPolicy: r.proxyPolicy || 'global' };
+      });
+      const existingIds = new Set(normalized.map((r) => r.id));
+      for (const defRoute of defaults.engines.customRoutes) {
+        if (!existingIds.has(defRoute.id)) {
+          normalized.push(defRoute);
+        }
+      }
+      merged.engines.customRoutes = normalized;
+      return merged;
     } catch {
       return defaults;
     }

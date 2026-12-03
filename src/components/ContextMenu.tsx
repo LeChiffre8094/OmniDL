@@ -7,12 +7,14 @@ import {
   Eye,
   FolderInput,
   FolderOpen,
+  Globe,
   Info,
   Lock,
   MessageSquare,
   Pin,
   RotateCcw,
   Trash2,
+  Wifi,
   X
 } from 'lucide-react';
 import { ColorTag, TaskItem } from '../types';
@@ -102,6 +104,12 @@ export const ContextMenu: React.FC<Props> = ({ x, y, task, groups, onClose, onAc
 
       <button className="menu-item" onClick={() => trigger('restart')}>
         <span className="menu-item-left"><RotateCcw size={14} /> 重新开始 (S)</span>
+      </button>
+      <button className="menu-item" onClick={() => trigger('retry-proxy')}>
+        <span className="menu-item-left"><Globe size={14} /> 使用代理重试</span>
+      </button>
+      <button className="menu-item" onClick={() => trigger('retry-direct')}>
+        <span className="menu-item-left"><Wifi size={14} /> 使用直连重试</span>
       </button>
       <button className="menu-item" onClick={() => trigger('restart-unfinished')}>
         <span className="menu-item-left"><RotateCcw size={14} /> 重新开始所有未完成的任务</span>

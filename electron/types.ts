@@ -1,5 +1,7 @@
 export type EngineType = 'gallery-dl' | 'yt-dlp' | 'http';
 
+export type ProxyPolicy = 'global' | 'direct' | 'proxy';
+
 export type TaskStatus =
   | 'queued'
   | 'parsing'
@@ -35,6 +37,7 @@ export interface CustomRouteRule {
   name: string;
   domainPattern: string;
   engine: EngineType;
+  proxyPolicy?: ProxyPolicy;
   extraArgs: string;
   enabled: boolean;
 }
@@ -158,6 +161,7 @@ export interface TaskItem {
   linkCode: string;
   currentFileName?: string;
   engine: EngineType;
+  proxyOverride?: ProxyPolicy;
   status: TaskStatus;
   saveDir: string;
   outputDir: string;

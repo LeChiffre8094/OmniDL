@@ -15,11 +15,12 @@ export const TaskInfoModal: React.FC<Props> = ({ task, onClose }) => {
   const headerLines = [
     task.title,
     '',
-    `app: OmniDL v0.07`,
+    `app: OmniDL v0.08`,
     `uid: ${task.id}`,
     `site / album / code: ${task.siteName || '-'} / ${task.albumName || '-'} / ${task.linkCode || '-'}`,
     `input: ${task.url}`,
     `engine: ${task.engine}`,
+    task.proxyOverride ? `proxyOverride: ${task.proxyOverride}` : '',
     `status: ${task.status}`,
     `dir: ${task.outputDir}`,
     task.archivePath ? `archive: ${task.archivePath}` : '',

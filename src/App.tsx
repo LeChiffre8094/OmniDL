@@ -194,6 +194,14 @@ export default function App() {
       case 'restart':
         await window.omnidl.restartTask(task.id);
         break;
+      case 'retry-proxy':
+        await window.omnidl.retryTaskWithProxy(task.id, 'proxy');
+        showToastMsg('已切换为代理模式并重新开始');
+        break;
+      case 'retry-direct':
+        await window.omnidl.retryTaskWithProxy(task.id, 'direct');
+        showToastMsg('已切换为直连模式并重新开始');
+        break;
       case 'restart-unfinished':
         await window.omnidl.restartAllUnfinished();
         break;
@@ -645,10 +653,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.07 — 原生调度 gallery-dl / yt-dlp / HTTP');
+                showToastMsg('OmniDL v0.08 — 原生调度 gallery-dl / yt-dlp / HTTP');
               }}
             >
-              <span>关于 OmniDL v0.07</span>
+              <span>关于 OmniDL v0.08</span>
             </button>
           </div>
         )}

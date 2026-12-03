@@ -158,11 +158,35 @@ export async function probeGenericAlbumHtml(
 }
 
 
+export async function probePixeldrainFile(
+  rawUrl: string
+): Promise<{ albumName?: string; totalFiles?: number; fileSizes?: Record<string, number> }> {
+  try {
+    const m = rawUrl.match(/(?:pixeldrain\.[a-z]+|pixeldra\.in)\/u\/([a-zA-Z0-9_-]+)/i);
+    if (!m) return {};
+    const fileId = m[1];
+    const res = await fetchWithTimeout(
+      `https://pixeldrain.com/api/file/${fileId}/info`,
+      { method: 'GET', headers: { Accept: 'application/json', Referer: 'https://pixeldrain.com/' } },
+      10000
+    );
+    if (!res.ok) return {};
+    const data: any = await res.json();
+    const name = typeof data?.name === 'string' && data.name.trim() ? data.name.trim() : undefined;
+    const size = Number(data?.size || 0);
+    const fileSizes: Record<string, number> = {};
+    if (name && size > 0) fileSizes[name] = size;
+    return { albumName: name, totalFiles: 1, fileSizes };
+  } catch {
+    return {};
+  }
+}
+
 export async function probePixeldrainList(
   rawUrl: string
 ): Promise<{ albumName?: string; totalFiles?: number; fileSizes?: Record<string, number> }> {
   try {
-    const m = rawUrl.match(/pixeldrain\.com\/l\/([a-zA-Z0-9_-]+)/i);
+    const m = rawUrl.match(/(?:pixeldrain\.[a-z]+|pixeldra\.in)\/l\/([a-zA-Z0-9_-]+)/i);
     if (!m) return {};
     const listId = m[1];
     const res = await fetchWithTimeout(

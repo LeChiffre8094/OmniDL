@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { AppConfig, EngineStatus, EngineType, SystemMetrics, TaskItem } from './types';
+import { AppConfig, EngineStatus, EngineType, ProxyPolicy, SystemMetrics, TaskItem } from './types';
 
 const api = {
   getInitialState: (): Promise<{
@@ -25,6 +25,8 @@ const api = {
   pauseTask: (id: string): Promise<void> => ipcRenderer.invoke('tasks:pause', id),
   resumeTask: (id: string): Promise<void> => ipcRenderer.invoke('tasks:resume', id),
   restartTask: (id: string): Promise<void> => ipcRenderer.invoke('tasks:restart', id),
+  retryTaskWithProxy: (id: string, proxyOverride: ProxyPolicy): Promise<void> =>
+    ipcRenderer.invoke('tasks:retry-with-proxy', { id, proxyOverride }),
   restartAllUnfinished: (): Promise<void> => ipcRenderer.invoke('tasks:restart-unfinished'),
   removeTasks: (ids: string[], deleteFiles: boolean): Promise<void> =>
     ipcRenderer.invoke('tasks:remove', { ids, deleteFiles }),
