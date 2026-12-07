@@ -2,6 +2,18 @@ name: Build OmniDL Windows Portable
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish portable ZIP to GitHub Releases (recommended, avoids 500MB Actions quota)'
+        type: boolean
+        default: true
+      upload_artifact:
+        description: 'Also upload to Actions Artifacts (1-day retention)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
 
 jobs:
   build-win:
@@ -18,7 +30,7 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Fetch latest bundled engines (gallery-dl, yt-dlp, ffmpeg)
+      - name: Fetch latest bundled engines (gallery-dl, yt-dlp, ffmpeg, aria2c)
         shell: pwsh
         run: ./scripts/fetch-engines.ps1
 
@@ -40,10 +52,28 @@ jobs:
           $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           & $csc /nologo /target:winexe /optimize+ /win32icon:assets\icon.ico /out:"$pkg\OmniDL.exe" scripts\Launcher.cs
 
-          Compress-Archive -Path "$pkg/*" -DestinationPath "release/OmniDL-v0.15-win-x64-portable.zip" -Force
+          Compress-Archive -Path "$pkg/*" -DestinationPath "release/OmniDL-v0.16-win-x64-portable.zip" -Force
 
-      - name: Upload portable artifact
+      - name: Publish to GitHub Releases
+        if: ${{ inputs.publish_release != false }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v0.16"
+          $zip = "release/OmniDL-v0.16-win-x64-portable.zip"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip --clobber
+          } else {
+            gh release create $tag $zip --title "OmniDL $tag" --notes "OmniDL $tag Windows x64 Portable Release"
+          }
+
+      - name: Upload portable artifact (optional)
+        if: ${{ inputs.upload_artifact == true }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: OmniDL-v0.15-win-x64-portable
-          path: release/OmniDL-v0.15-win-x64-portable.zip
+          name: OmniDL-v0.16-win-x64-portable
+          path: release/OmniDL-v0.16-win-x64-portable.zip
+          retention-days: 1
