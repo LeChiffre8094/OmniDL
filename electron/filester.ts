@@ -219,6 +219,35 @@ export async function probePixeldrainList(
   }
 }
 
+export async function resolveBunkrFileToAlbum(
+  rawUrl: string
+): Promise<{ albumUrl: string; albumId: string } | null> {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.pathname.startsWith('/f/')) return null;
+    const candidates = [rawUrl, `https://bunkr.cr${parsed.pathname}`];
+    for (const target of candidates) {
+      try {
+        const html = await fetchText(target, { Referer: `${parsed.origin}/` }, undefined, 10000);
+        // Match "More files in this <a href='.../a/<id>'>album</a>" or any /a/<id> album link
+        const nearMatch =
+          html.match(/more\s+files\s+in\s+this[\s\S]{0,200}?href=["']([^"']*\/a\/([a-zA-Z0-9_-]+))["']/i) ||
+          html.match(/href=["']((?:https?:\/\/[^"']*bunkr[^"']*)?\/a\/([a-zA-Z0-9_-]+))["'][^>]*>\s*album\s*<\/a>/i) ||
+          html.match(/href=["'](\/a\/([a-zA-Z0-9_-]{4,}))["']/i);
+        if (nearMatch && nearMatch[2]) {
+          const albumId = nearMatch[2];
+          return { albumUrl: `https://bunkr.cr/a/${albumId}`, albumId };
+        }
+      } catch {
+        continue;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function probeBunkrAlbumHtml(
   rawUrl: string
 ): Promise<{ albumName?: string; totalFiles?: number }> {

@@ -8,7 +8,7 @@ import https from 'https';
 import path from 'path';
 import { buildShortIndexOutArgs, parseTorrentFileList } from './bencode';
 import { EngineManager } from './engines';
-import { discoverFilesterSubfolders, FilesterDiscoveryResult, probeBunkrAlbumHtml, probeGenericAlbumHtml, probePixeldrainFile, probePixeldrainList, runNativeFilesterFallback } from './filester';
+import { discoverFilesterSubfolders, FilesterDiscoveryResult, probeBunkrAlbumHtml, probeGenericAlbumHtml, probePixeldrainFile, probePixeldrainList, resolveBunkrFileToAlbum, runNativeFilesterFallback } from './filester';
 import { WarmWorkerPool } from './workerPool';
 import {
   formatTaskDisplayTitle,
@@ -356,7 +356,7 @@ function scanDirectoryStats(dir: string): {
   return { totalBytes, files, firstImage, activePartName, activePartBytes };
 }
 
-function extractMetaFromGalleryJson(rawJson: string): GalleryProbeMeta {
+function extractMetaFromGalleryJson(rawJson: string, fromRangeOne = false): GalleryProbeMeta {
   const result: GalleryProbeMeta = { fileSizes: {} };
   let enumeratedFiles = 0;
   try {
@@ -421,7 +421,7 @@ function extractMetaFromGalleryJson(rawJson: string): GalleryProbeMeta {
         result.totalFiles = countCandidate;
       }
     }
-    if (enumeratedFiles > 0) {
+    if (enumeratedFiles > 0 && (!fromRangeOne || enumeratedFiles > 1)) {
       result.totalFiles = Math.max(result.totalFiles || 0, enumeratedFiles);
     }
   } catch {
@@ -902,7 +902,7 @@ export class DownloadManager extends EventEmitter {
             resolve({});
             return;
           }
-          resolve(extractMetaFromGalleryJson(stdout));
+          resolve(extractMetaFromGalleryJson(stdout, true));
         }
       );
     });
@@ -983,6 +983,14 @@ export class DownloadManager extends EventEmitter {
         if (pd.totalFiles) probed.totalFiles = pd.totalFiles;
         if (pd.fileSizes) probed.fileSizes = pd.fileSizes;
       } else if (task.siteName === 'bunkr') {
+        if (/\/f\//i.test(task.url)) {
+          const parentAlbum = await resolveBunkrFileToAlbum(task.url);
+          if (parentAlbum) {
+            task.url = parentAlbum.albumUrl;
+            task.linkCode = parentAlbum.albumId;
+            this.appendLog(task, `检测到所属完整合集 (${parentAlbum.albumUrl})，已自动升级为整本合集下载`);
+          }
+        }
         const bk = await probeBunkrAlbumHtml(task.url);
         if (bk.albumName) probed.albumName = bk.albumName;
         if (bk.totalFiles) probed.totalFiles = bk.totalFiles;
@@ -1076,6 +1084,113 @@ export class DownloadManager extends EventEmitter {
       } | 预计文件数: ${task.totalFiles || '未知'}`
     );
     this.emit('tasks-updated', this.store.getTasks());
+
+    // 1.5. Fast-path: Pixeldrain /l/ album -> official /api/list/<id>/zip (20+ MB/s, bypasses per-file hotlinking!)
+    const pdListMatch =
+      task.siteName === 'pixeldrain'
+        ? task.url.match(/(?:pixeldrain\.[a-z]+|pixeldra\.in)\/l\/([a-zA-Z0-9_-]+)/i)
+        : null;
+    if (pdListMatch && resolved.viaPython) {
+      const listId = pdListMatch[1];
+      const zipUrl = `https://pixeldrain.com/api/list/${listId}/zip`;
+      const refererUrl = `https://pixeldrain.com/l/${listId}`;
+      const expectedTotalBytes = task.totalBytes || 0;
+      const pdArgs = [
+        zipUrl,
+        refererUrl,
+        task.outputDir,
+        String(expectedTotalBytes),
+        proxyPlan.proxyUrl || ''
+      ];
+
+      this.appendLog(task, `Pixeldrain 合集启用官方整包 ZIP 高速通道 -> ${zipUrl}`);
+      task.commandPreview = `pixeldrain-zip ${zipUrl}`;
+      task.status = 'downloading';
+      this.emit('tasks-updated', this.store.getTasks());
+
+      const zipExit = await new Promise<number>((resolveZip) => {
+        const pdProc = this.workerPool.dispatch(
+          'pixeldrain-zip',
+          pdArgs,
+          buildWorkerEnvPatch(isDirect),
+          1
+        );
+        if (!pdProc) {
+          resolveZip(42);
+          return;
+        }
+        handle.proc = pdProc;
+
+        const onPdData = (chunk: Buffer, isErr: boolean) => {
+          if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+          for (const line of decodeChunk(chunk).split(/[\r\n]+/).filter(Boolean)) {
+            if (line.startsWith('OMNIDL_WORKER_READY|')) continue;
+            if (line.startsWith('OMNIDL_PDZIP|')) {
+              const parts = line.split('|');
+              const dl = parseInt(parts[1] || '0', 10) || 0;
+              const tot = parseInt(parts[2] || '0', 10) || expectedTotalBytes;
+              const spd = parseInt(parts[3] || '0', 10) || 0;
+              task.status = 'downloading';
+              task.downloadedBytes = dl;
+              if (tot > 0) {
+                task.totalBytes = tot;
+                task.progress = Math.min(98, Math.max(1, Math.round((dl / tot) * 100)));
+                task.progressIndeterminate = false;
+              } else {
+                task.progressIndeterminate = true;
+              }
+              task.speedBytesPerSec = spd;
+              task.currentFileName = '整包 ZIP 高速拉取中...';
+              if (task.startedAt) task.elapsedMs = Date.now() - task.startedAt;
+              this.emit('tasks-updated', this.store.getTasks());
+              continue;
+            }
+            if (line === 'OMNIDL_PDZIP_EXTRACTING') {
+              task.progress = 99;
+              task.speedBytesPerSec = 0;
+              task.currentFileName = '正在自动解压合集文件...';
+              this.appendLog(task, '整包下载完成，正在自动解压到任务目录...');
+              this.emit('tasks-updated', this.store.getTasks());
+              continue;
+            }
+            if (line.startsWith('OMNIDL_PDZIP_DONE|')) {
+              const cnt = parseInt(line.split('|')[1] || '0', 10) || 0;
+              this.appendLog(task, `自动解压完成，共释放 ${cnt} 个文件`);
+              continue;
+            }
+            this.appendLog(task, isErr ? `[stderr] ${line}` : line);
+            this.emit('tasks-updated', this.store.getTasks());
+          }
+        };
+
+        pdProc.stdout?.on('data', (c) => onPdData(c, false));
+        pdProc.stderr?.on('data', (c) => onPdData(c, true));
+        pdProc.on('error', () => resolveZip(42));
+        pdProc.on('close', (code) => resolveZip(code ?? 42));
+      });
+
+      if (handle.pausedByUser || this.active.get(task.id) !== handle) {
+        this.cleanupActive(task.id, handle);
+        return;
+      }
+
+      if (zipExit === 0) {
+        this.cleanupActive(task.id, handle);
+        const afterZip = scanDirectoryStats(task.outputDir);
+        task.downloadedBytes = afterZip.totalBytes;
+        task.fileNames = afterZip.files;
+        task.completedFiles = afterZip.files.length;
+        task.totalFiles = Math.max(task.totalFiles, afterZip.files.length);
+        if (afterZip.firstImage) task.thumbnailPath = afterZip.firstImage;
+        if (afterZip.files.length > 0) {
+          await this.completeTaskWithPostProcess(task, config);
+          return;
+        }
+      } else {
+        this.appendLog(task, '整包 ZIP 通道不可用，自动回退至 gallery-dl 逐个拉取...');
+        this.emit('tasks-updated', this.store.getTasks());
+      }
+    }
 
     // 2. Build full download command
     const archiveDb = path.join(task.outputDir, '.omnidl-archive.sqlite3');
@@ -1310,6 +1425,7 @@ export class DownloadManager extends EventEmitter {
 
     let singleLivePct: number | null = null;
     let singleLiveCurBytes = 0;
+    let sawHotlinkWarning = false;
     handle.pollTimer = setInterval(() => {
       if (handle.pausedByUser || this.active.get(task.id) !== handle) {
         if (handle.pollTimer) clearInterval(handle.pollTimer);
@@ -1394,6 +1510,7 @@ export class DownloadManager extends EventEmitter {
           continue;
         }
         if (task.status === 'parsing') task.status = 'downloading';
+        if (isErr && /hotlinking/i.test(line)) sawHotlinkWarning = true;
         this.appendLog(task, isErr ? `[stderr] ${line}` : line);
 
         const trimmed = line.replace(/^#\s*/, '').trim();
@@ -1483,7 +1600,14 @@ export class DownloadManager extends EventEmitter {
           '未解析到可下载文件（可能链接已失效、需要密码/Cookies，或站点暂未适配，请点「信息」查看日志）'
         );
       } else {
-        this.failTask(task, `gallery-dl 退出码 ${code}（请点「信息」查看详细日志）`);
+        if (sawHotlinkWarning) {
+          this.failTask(
+            task,
+            `部分文件被网盘触发防盗链限制（已下 ${stats.files.length} 个文件，请点「信息」查看日志）`
+          );
+        } else {
+          this.failTask(task, `gallery-dl 退出码 ${code}（请点「信息」查看详细日志）`);
+        }
       }
     });
   }

@@ -4,7 +4,7 @@ $BinDir = Join-Path $RootDir "bin"
 $PyDir = Join-Path $BinDir "python"
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
-$Headers = @{ "User-Agent" = "OmniDL-Builder/0.15" }
+$Headers = @{ "User-Agent" = "OmniDL-Builder/0.16" }
 
 Write-Host "==> 正在构建 OmniDL 免解压便携 Python 引擎环境到 $BinDir ..." -ForegroundColor Green
 

@@ -410,6 +410,119 @@ def _install_multithread_http_hook(threads: int) -> None:
 
 _install_doh_fallback()
 
+def _run_pixeldrain_zip(args_list: list[str]) -> int:
+    """High-speed streaming ZIP download + auto-extract for Pixeldrain /l/ albums (bypasses per-file hotlinking)."""
+    import zipfile
+    import requests
+
+    if len(args_list) < 3:
+        sys.stderr.write("[OmniDL-PDZIP] 参数不足\n")
+        return 42
+
+    zip_url = args_list[0]
+    referer_url = args_list[1]
+    output_dir = args_list[2]
+    expected_total = int(args_list[3]) if len(args_list) > 3 and str(args_list[3]).isdigit() else 0
+    proxy_url = args_list[4] if len(args_list) > 4 else ""
+
+    os.makedirs(output_dir, exist_ok=True)
+    zip_part = os.path.join(output_dir, ".omnidl-list.zip.part")
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Referer": referer_url,
+        "Accept": "*/*",
+    }
+    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
+
+    try:
+        sess = requests.Session()
+        if os.environ.get("NO_PROXY") == "*" and not proxy_url:
+            sess.trust_env = False
+        resp = sess.get(zip_url, headers=headers, proxies=proxies, stream=True, timeout=20, allow_redirects=True)
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if resp.status_code != 200 or ("json" in ctype) or ("text/html" in ctype):
+            sys.stderr.write(f"[OmniDL-PDZIP] 整包接口返回 HTTP {resp.status_code} ({ctype})\n")
+            sys.stderr.flush()
+            resp.close()
+            return 42
+
+        hdr_len = int(resp.headers.get("Content-Length") or 0)
+        tot_bytes = hdr_len if hdr_len > 0 else expected_total
+        dl_bytes = 0
+        last_t = time.monotonic()
+        last_b = 0
+        speed_hist: list[float] = []
+
+        with open(zip_part, "wb") as fz:
+            for chunk in resp.iter_content(chunk_size=262144):
+                if not chunk:
+                    continue
+                fz.write(chunk)
+                dl_bytes += len(chunk)
+                now = time.monotonic()
+                if now - last_t >= 0.4:
+                    inst = max(0.0, (dl_bytes - last_b) / max(0.1, now - last_t))
+                    speed_hist.append(inst)
+                    if len(speed_hist) > 4:
+                        speed_hist.pop(0)
+                    avg_spd = int(sum(speed_hist) / len(speed_hist))
+                    sys.stdout.write(f"OMNIDL_PDZIP|{dl_bytes}|{tot_bytes}|{avg_spd}\n")
+                    sys.stdout.flush()
+                    last_t = now
+                    last_b = dl_bytes
+
+        resp.close()
+        sys.stdout.write(f"OMNIDL_PDZIP|{dl_bytes}|{max(tot_bytes, dl_bytes)}|0\n")
+        sys.stdout.write("OMNIDL_PDZIP_EXTRACTING\n")
+        sys.stdout.flush()
+
+        extracted = 0
+        out_abs = os.path.abspath(output_dir)
+        with zipfile.ZipFile(zip_part, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                # Normalize & prevent ZipSlip path traversal
+                rel_name = info.filename.replace("\\", "/").lstrip("/")
+                parts = [p for p in rel_name.split("/") if p and p not in (".", "..")]
+                if not parts:
+                    continue
+                dest = os.path.abspath(os.path.join(out_abs, *parts))
+                if not (dest == out_abs or dest.startswith(out_abs + os.sep)):
+                    continue
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with zf.open(info, "r") as src, open(dest, "wb") as dst:
+                    while True:
+                        buf = src.read(262144)
+                        if not buf:
+                            break
+                        dst.write(buf)
+                extracted += 1
+
+        try:
+            os.remove(zip_part)
+        except Exception:
+            pass
+
+        sys.stdout.write(f"OMNIDL_PDZIP_DONE|{extracted}\n")
+        sys.stdout.flush()
+        return 0 if extracted > 0 else 42
+    except Exception as exc:
+        sys.stderr.write(f"[OmniDL-PDZIP] 整包拉取异常: {exc}\n")
+        sys.stderr.flush()
+        try:
+            if os.path.exists(zip_part):
+                os.remove(zip_part)
+        except Exception:
+            pass
+        return 42
+
+
+if engine == "pixeldrain-zip":
+    _install_doh_fallback()
+    sys.exit(_run_pixeldrain_zip(args))
+
 if engine == "gallery-dl":
     try:
         gallery_dl.output.configure_standard_streams = lambda: None

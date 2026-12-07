@@ -97,7 +97,7 @@ export class WarmWorkerPool {
   }
 
   public dispatch(
-    engine: 'gallery-dl' | 'yt-dlp',
+    engine: 'gallery-dl' | 'yt-dlp' | 'pixeldrain-zip',
     args: string[],
     envPatch: Record<string, string | null>,
     threads = 4
