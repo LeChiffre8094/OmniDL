@@ -52,7 +52,7 @@ jobs:
           $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           & $csc /nologo /target:winexe /optimize+ /win32icon:assets\icon.ico /out:"$pkg\OmniDL.exe" scripts\Launcher.cs
 
-          Compress-Archive -Path "$pkg/*" -DestinationPath "release/OmniDL-v0.17-win-x64-portable.zip" -Force
+          Compress-Archive -Path "$pkg/*" -DestinationPath "release/OmniDL-v0.18-win-x64-portable.zip" -Force
 
       - name: Publish to GitHub Releases
         if: ${{ inputs.publish_release != false }}
@@ -60,8 +60,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v0.17"
-          $zip = "release/OmniDL-v0.17-win-x64-portable.zip"
+          $tag = "v0.18"
+          $zip = "release/OmniDL-v0.18-win-x64-portable.zip"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $zip --clobber
@@ -74,6 +74,6 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: OmniDL-v0.17-win-x64-portable
-          path: release/OmniDL-v0.17-win-x64-portable.zip
+          name: OmniDL-v0.18-win-x64-portable
+          path: release/OmniDL-v0.18-win-x64-portable.zip
           retention-days: 1
