@@ -808,10 +808,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.18 — 原生调度 gallery-dl / yt-dlp / libtorrent / aMule');
+                showToastMsg('OmniDL v0.19 — 原生调度 gallery-dl / yt-dlp / libtorrent / aMule');
               }}
             >
-              <span>关于 OmniDL v0.18</span>
+              <span>关于 OmniDL v0.19</span>
             </button>
           </div>
         )}

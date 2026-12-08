@@ -38,6 +38,7 @@ def _create_session(
     speed_limit_kbps: int = 0,
     cache_mb: int = 512,
     upload_limit_kbps: int = -1,
+    metadata_only: bool = False,
 ) -> "lt.session":
     safe_cache_mb = max(64, min(2048, int(cache_mb or 512)))
     # -1 = smart default 1024 KB/s; 0 = unlimited; >0 = user-specified KB/s
@@ -50,36 +51,37 @@ def _create_session(
     settings = {
         "user_agent": "qBittorrent/4.6.5",
         "peer_fingerprint": "-qB4650-",
-        "listen_interfaces": "0.0.0.0:51413,[::]:51413",
+        # Dynamic free port per process so concurrent BT tasks never collide on port 51413 or hijack UPnP
+        "listen_interfaces": "0.0.0.0:0,[::]:0",
         "enable_dht": True,
         "enable_lsd": True,
-        "enable_upnp": True,
-        "enable_natpmp": True,
+        "enable_upnp": not metadata_only,
+        "enable_natpmp": not metadata_only,
         "enable_incoming_utp": True,
         "enable_outgoing_utp": True,
         "enable_incoming_tcp": True,
         "enable_outgoing_tcp": True,
         "announce_to_all_trackers": True,
         "announce_to_all_tiers": True,
-        # High-throughput P2P peer discovery & pipeline tuning
-        "connections_limit": 500,
-        "connection_speed": 100,
+        # Lightweight settings during metadata fetch so new magnets don't choke NAT for active downloads
+        "connections_limit": 120 if metadata_only else 500,
+        "connection_speed": 40 if metadata_only else 100,
         "active_downloads": 12,
         "active_limit": 24,
-        "max_out_request_queue": 3000,
-        "max_allowed_in_request_queue": 3000,
+        "max_out_request_queue": 500 if metadata_only else 3000,
+        "max_allowed_in_request_queue": 500 if metadata_only else 3000,
         "request_queue_time": 3,
         "mixed_mode_algorithm": 0,  # prefer_tcp: avoid uTP jitter throttling TCP peers
         "allow_multiple_connections_per_ip": True,
-        "dht_upload_rate_limit": 20000,
+        "dht_upload_rate_limit": 8000 if metadata_only else 20000,
         # Disk write RAM cache & socket buffers (256MB / 512MB / 1GB user-selectable)
-        "max_queued_disk_bytes": safe_cache_mb * 1024 * 1024,
-        "recv_socket_buffer_size": 4 * 1024 * 1024,
-        "send_socket_buffer_size": 2 * 1024 * 1024,
+        "max_queued_disk_bytes": (32 if metadata_only else safe_cache_mb) * 1024 * 1024,
+        "recv_socket_buffer_size": (1 if metadata_only else 4) * 1024 * 1024,
+        "send_socket_buffer_size": (1 if metadata_only else 2) * 1024 * 1024,
         "send_buffer_watermark": 4 * 1024 * 1024,
         "send_buffer_low_watermark": 1024 * 1024,
         "send_buffer_watermark_factor": 150,
-        "aio_threads": 16,
+        "aio_threads": 4 if metadata_only else 16,
         "upload_rate_limit": ul_bytes,
         "download_rate_limit": int(speed_limit_kbps * 1024) if speed_limit_kbps > 0 else 0,
         "dht_bootstrap_nodes": (
@@ -92,8 +94,14 @@ def _create_session(
     }
 
     ses = lt.session(settings)
-    # Apply optional libtorrent 2.x/1.2 tuning keys safely
+    # Enable BitTorrent Protocol Encryption (PE + RC4) to bypass ISP plaintext BT QoS throttling
+    enc_enabled = getattr(getattr(lt, "enc_policy", None), "enabled", 1)
+    enc_both = getattr(getattr(lt, "enc_level", None), "both", 3)
     for opt_k, opt_v in (
+        ("out_enc_policy", enc_enabled),
+        ("in_enc_policy", enc_enabled),
+        ("allowed_enc_level", enc_both),
+        ("prefer_rc4", True),
         ("hashing_threads", 4),
         ("cache_size", (safe_cache_mb * 1024) // 16),
     ):
@@ -134,7 +142,7 @@ def _run_metadata(cfg: dict) -> int:
     timeout_sec = int(cfg.get("timeoutSec", 90) or 90)
 
     os.makedirs(output_dir, exist_ok=True)
-    ses = _create_session(dht_state, 0)
+    ses = _create_session(dht_state, 0, metadata_only=True)
 
     params = lt.parse_magnet_uri(magnet)
     params.save_path = output_dir
@@ -265,10 +273,11 @@ def _run_download(cfg: dict) -> int:
     handle.set_max_connections(400)
     handle.set_max_uploads(32)
 
-    sys.stdout.write(f"[OmniDL-BT] 已挂载 {len(merged_tr)} 个 Tracker，磁盘写入缓存 {cache_mb} MB，正在高速连接做种节点...\n")
+    sys.stdout.write(f"[OmniDL-BT] 已挂载 {len(merged_tr)} 个 Tracker，磁盘写入缓存 {cache_mb} MB，已开启 PE/RC4 加密，正在高速连接做种节点...\n")
     sys.stdout.write(f"OMNIDL_BT_STARTED|{ti.name()}|{ti.num_files()}\n")
     sys.stdout.flush()
 
+    last_diag = time.monotonic() - 10.0
     while not STOP_REQUESTED:
         st = handle.status()
         wanted = st.total_wanted or ti.total_size()
@@ -279,6 +288,28 @@ def _run_download(cfg: dict) -> int:
         seeds = int(st.num_seeds)
 
         sys.stdout.write(f"OMNIDL_BT_PROG|{done}|{wanted}|{pct}|{speed}|{peers}|{seeds}\n")
+        now_t = time.monotonic()
+        if now_t - last_diag >= 15.0:
+            last_diag = now_t
+            try:
+                tr_list = handle.trackers()
+                working_tr = sum(
+                    1
+                    for t in tr_list
+                    if any(getattr(ep, "last_error", None) and ep.last_error.value() == 0 for ep in getattr(t, "endpoints", []))
+                    or getattr(t, "verified", False)
+                )
+            except Exception:
+                working_tr = 0
+            try:
+                dht_nodes = int(ses.status().dht_nodes)
+            except Exception:
+                dht_nodes = 0
+            list_peers = int(getattr(st, "list_peers", 0) or 0)
+            list_seeds = int(getattr(st, "list_seeds", 0) or 0)
+            sys.stdout.write(
+                f"[OmniDL-BT 诊断] 已连节点: {peers} (做种: {seeds}) | 候选池: {list_peers} (做种池: {list_seeds}) | 可用 Tracker: {working_tr}/{len(merged_tr)} | DHT 节点: {dht_nodes}\n"
+            )
         sys.stdout.flush()
 
         if st.is_seeding or (wanted > 0 and done >= wanted and st.state in (4, 5)):

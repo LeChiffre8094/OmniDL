@@ -2411,7 +2411,14 @@ export class DownloadManager extends EventEmitter {
 
     const parts = task.url.split('|');
     const targetHash = (parts[4] || '').trim().toUpperCase();
-    const expectedName = task.albumName || (parts[2] ? decodeURIComponent(parts[2]) : '');
+    let expectedName = '';
+    if (parts[2]) {
+      try {
+        expectedName = decodeURIComponent(parts[2]).trim();
+      } catch {
+        expectedName = parts[2].trim();
+      }
+    }
     if (targetHash) {
       await this.amule.resumeByHash(targetHash);
     }
@@ -2432,7 +2439,16 @@ export class DownloadManager extends EventEmitter {
       const incomingPath = expectedName
         ? path.join(this.amule.getIncomingDir(), expectedName)
         : '';
+      let isCompletedFile = false;
       if (incomingPath && fs.existsSync(incomingPath)) {
+        try {
+          const st = fs.statSync(incomingPath);
+          isCompletedFile = st.isFile() && st.size > 0;
+        } catch {
+          isCompletedFile = false;
+        }
+      }
+      if (isCompletedFile) {
         const destPath = path.join(task.outputDir, path.basename(incomingPath));
         try {
           fs.mkdirSync(task.outputDir, { recursive: true });

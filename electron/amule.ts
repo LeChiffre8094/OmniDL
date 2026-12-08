@@ -95,7 +95,7 @@ export class AmuleManager {
   constructor(paths: AppPaths) {
     this.paths = paths;
     this.amuleConfigDir = path.join(paths.dataDir, 'amule');
-    this.incomingDir = path.join(paths.defaultDownloadsDir, 'amule');
+    this.incomingDir = path.join(this.amuleConfigDir, 'Incoming');
     this.tempDir = path.join(this.amuleConfigDir, 'Temp');
   }
 
