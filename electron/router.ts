@@ -295,6 +295,15 @@ export interface ParsedUrlIdentity {
 
 export function parseUrlIdentity(rawUrl: string): ParsedUrlIdentity {
   const trimmed = rawUrl.trim();
+  if (/^ed2k:\/\//i.test(trimmed)) {
+    const parts = trimmed.split('|');
+    const hash = (parts[4] || '').trim().toLowerCase();
+    return {
+      siteName: 'ed2k',
+      linkCode: hash ? hash.slice(0, 12) : 'ed2k',
+      normalizedKey: `ed2k:${hash || trimmed.toLowerCase()}`
+    };
+  }
   if (/^magnet:\?/i.test(trimmed)) {
     const hashMatch = trimmed.match(/xt=urn:btih:([a-zA-Z0-9]+)/i);
     const linkCode = hashMatch ? hashMatch[1].slice(0, 12).toLowerCase() : 'magnet';
@@ -363,8 +372,12 @@ export function routeUrl(rawUrl: string, config: AppConfig): RouteDecision {
   const trimmed = rawUrl.trim();
   const lower = trimmed.toLowerCase();
 
+  if (lower.startsWith('ed2k://')) {
+    return { engine: 'amule', extraArgs: '', proxyPolicy: 'direct', matchedRuleName: 'ED2K' };
+  }
+
   if (lower.startsWith('magnet:?') || lower.endsWith('.torrent')) {
-    return { engine: 'aria2', extraArgs: '', proxyPolicy: 'global', matchedRuleName: 'BitTorrent' };
+    return { engine: 'aria2', extraArgs: '', proxyPolicy: 'direct', matchedRuleName: 'BitTorrent' };
   }
 
   let host = '';

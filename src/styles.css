@@ -545,6 +545,10 @@ body,
   background: #d97706;
 }
 
+.engine-badge.amule {
+  background: #7c3aed;
+}
+
 .progress-track {
   width: 150px;
   max-width: 40%;

@@ -115,11 +115,12 @@ export function buildShortIndexOutArgs(
   torrentPath: string,
   outputDir: string,
   maxFullPathLen = 230
-): { indexOutArgs: string[]; torrentName?: string; renamedCount: number } {
+): { indexOutArgs: string[]; renameMap: Record<string, string>; torrentName?: string; renamedCount: number } {
   const parsed = parseTorrentFileList(torrentPath);
-  if (!parsed) return { indexOutArgs: [], renamedCount: 0 };
+  if (!parsed) return { indexOutArgs: [], renameMap: {}, renamedCount: 0 };
 
   const indexOutArgs: string[] = [];
+  const renameMap: Record<string, string> = {};
   const usedNames = new Set<string>();
   let renamedCount = 0;
 
@@ -137,8 +138,9 @@ export function buildShortIndexOutArgs(
     }
     usedNames.add(candidate.toLowerCase());
     indexOutArgs.push(`--index-out=${entry.index}=${candidate}`);
+    renameMap[String(entry.index)] = candidate;
     renamedCount++;
   }
 
-  return { indexOutArgs, torrentName: parsed.name, renamedCount };
+  return { indexOutArgs, renameMap, torrentName: parsed.name, renamedCount };
 }

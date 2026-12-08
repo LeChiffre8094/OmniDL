@@ -52,8 +52,26 @@ export class EngineManager {
     return candidates.find((p) => fs.existsSync(p)) || null;
   }
 
+  public resolveBtPython(): { exe: string; script: string } | null {
+    const exeCandidates = [
+      path.join(this.paths.binDir, 'python', exeName('omnidl-bt')),
+      path.join(this.paths.binDir, 'python', exeName('python')),
+      path.join(process.cwd(), 'bin', 'python', exeName('omnidl-bt')),
+      path.join(process.cwd(), 'bin', 'python', exeName('python'))
+    ];
+    const scriptCandidates = [
+      path.join(this.paths.binDir, 'omnidl_bt.py'),
+      path.join(process.cwd(), 'bin', 'omnidl_bt.py'),
+      path.join(process.cwd(), 'scripts', 'omnidl_bt.py')
+    ];
+    const exe = exeCandidates.find((p) => fs.existsSync(p));
+    const script = scriptCandidates.find((p) => fs.existsSync(p));
+    if (!exe || !script) return null;
+    return { exe, script };
+  }
+
   public resolveBinary(
-    name: 'gallery-dl' | 'yt-dlp' | 'ffmpeg' | 'aria2c',
+    name: 'gallery-dl' | 'yt-dlp' | 'ffmpeg' | 'aria2c' | 'amule',
     config: AppConfig
   ): { path: string; source: EngineStatus['source']; viaPython?: boolean } {
     const customPath =
@@ -63,6 +81,8 @@ export class EngineManager {
         ? config.engines.ytDlpPath
         : name === 'aria2c'
         ? config.engines.aria2cPath || ''
+        : name === 'amule'
+        ? config.engines.amulePath || ''
         : config.engines.ffmpegPath;
 
     if (customPath && fs.existsSync(customPath)) {
@@ -75,6 +95,17 @@ export class EngineManager {
       if (pyExe) {
         return { path: pyExe, source: 'portable', viaPython: true };
       }
+    }
+
+    if (name === 'amule') {
+      const amuleCandidates = [
+        path.join(this.paths.binDir, 'amule', exeName('amuled')),
+        path.join(this.paths.binDir, exeName('amuled')),
+        path.join(process.cwd(), 'bin', 'amule', exeName('amuled'))
+      ];
+      const foundAmule = amuleCandidates.find((p) => fs.existsSync(p));
+      if (foundAmule) return { path: foundAmule, source: 'portable' };
+      return { path: '', source: 'missing' };
     }
 
     const filename = exeName(name);
@@ -105,11 +136,12 @@ export class EngineManager {
   }
 
   public async getAllStatuses(config: AppConfig): Promise<EngineStatus[]> {
-    const names: Array<'gallery-dl' | 'yt-dlp' | 'ffmpeg' | 'aria2c'> = [
+    const names: Array<'gallery-dl' | 'yt-dlp' | 'ffmpeg' | 'aria2c' | 'amule'> = [
       'gallery-dl',
       'yt-dlp',
       'ffmpeg',
-      'aria2c'
+      'aria2c',
+      'amule'
     ];
     const results = await Promise.all(
       names.map(async (name) => {
@@ -128,6 +160,9 @@ export class EngineManager {
           const mod = name === 'gallery-dl' ? 'gallery_dl' : 'yt_dlp';
           version = await probeVersion(resolved.path, ['-m', mod, '--version']);
           version = version ? `${version} (常驻预热)` : '常驻预热已就绪';
+        } else if (name === 'amule') {
+          version = await probeVersion(resolved.path, ['--version']);
+          version = version || 'aMule ED2K/Kad 已就绪';
         } else {
           const flag = name === 'ffmpeg' ? '-version' : '--version';
           version = await probeVersion(resolved.path, [flag]);

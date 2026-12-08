@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import {
   AppConfig,
   EngineStatus,
@@ -62,6 +62,13 @@ const api = {
   releasePreview: (): Promise<void> => ipcRenderer.invoke('preview:release'),
   previewTask: (taskId: string): Promise<boolean> => ipcRenderer.invoke('shell:preview-task', taskId),
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('clipboard:write', text),
+  getPathForFile: (file: File): string => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return String((file as any)?.path || '');
+    }
+  },
   readClipboard: (): Promise<string> => ipcRenderer.invoke('clipboard:read'),
 
   refreshEngines: (): Promise<EngineStatus[]> => ipcRenderer.invoke('engines:refresh'),

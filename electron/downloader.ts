@@ -6,6 +6,7 @@ import fs from 'fs';
 import http from 'http';
 import https from 'https';
 import path from 'path';
+import { AmuleManager } from './amule';
 import { buildShortIndexOutArgs, parseTorrentFileList } from './bencode';
 import { EngineManager } from './engines';
 import { discoverFilesterSubfolders, FilesterDiscoveryResult, probeBunkrAlbumHtml, probeGenericAlbumHtml, probePixeldrainFile, probePixeldrainList, resolveBunkrFileToAlbum, runNativeFilesterFallback } from './filester';
@@ -44,33 +45,41 @@ const BUILTIN_BT_TRACKERS = [
 let cachedTrackersStr = BUILTIN_BT_TRACKERS.join(',');
 let trackersFetchedAt = 0;
 
-async function getBtTrackersString(): Promise<string> {
+async function getBtTrackersList(): Promise<string[]> {
   if (Date.now() - trackersFetchedAt < 6 * 3600 * 1000 && trackersFetchedAt > 0) {
-    return cachedTrackersStr;
+    return cachedTrackersStr.split(',').filter(Boolean);
   }
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await net.fetch(
-      'https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt',
-      { signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (res.ok) {
-      const text = await res.text();
-      const lines = text
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter((l) => /^(udp|https?):\/\//i.test(l));
-      if (lines.length >= 5) {
-        cachedTrackersStr = Array.from(new Set([...lines.slice(0, 25), ...BUILTIN_BT_TRACKERS])).join(',');
-        trackersFetchedAt = Date.now();
+  const urls = [
+    'https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all_ip.txt',
+    'https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt'
+  ];
+  const collected: string[] = [];
+  for (const u of urls) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const res = await net.fetch(u, { signal: controller.signal });
+      clearTimeout(timer);
+      if (res.ok) {
+        const text = await res.text();
+        for (const l of text.split(/\r?\n/)) {
+          const t = l.trim();
+          if (/^(udp|https?):\/\//i.test(t)) collected.push(t);
+        }
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // keep built-in trackers cleanly
   }
-  return cachedTrackersStr;
+  const merged = Array.from(new Set([...collected.slice(0, 120), ...BUILTIN_BT_TRACKERS]));
+  cachedTrackersStr = merged.join(',');
+  if (collected.length > 0) trackersFetchedAt = Date.now();
+  return merged;
+}
+
+async function getBtTrackersString(): Promise<string> {
+  const list = await getBtTrackersList();
+  return list.join(',');
 }
 
 function parseAria2ProgressLine(
@@ -434,6 +443,7 @@ export class DownloadManager extends EventEmitter {
   private store: StoreManager;
   private engines: EngineManager;
   private workerPool: WarmWorkerPool;
+  private amule: AmuleManager;
   private active = new Map<string, ActiveProcess>();
   private globalRunning = true;
   private dirtySaveTimer?: NodeJS.Timeout;
@@ -443,6 +453,7 @@ export class DownloadManager extends EventEmitter {
     this.store = store;
     this.engines = engines;
     this.workerPool = workerPool;
+    this.amule = new AmuleManager(store.paths);
   }
 
   private spawnEngineProcess(
@@ -507,6 +518,7 @@ export class DownloadManager extends EventEmitter {
         (l) =>
           /^https?:\/\//i.test(l) ||
           /^magnet:\?/i.test(l) ||
+          /^ed2k:\/\//i.test(l) ||
           (/\.torrent$/i.test(l) && (fs.existsSync(l) || /^file:\/\//i.test(l)))
       );
 
@@ -535,7 +547,21 @@ export class DownloadManager extends EventEmitter {
       const engine = forcedEngine || decision.engine;
       const id = crypto.randomBytes(6).toString('hex');
       let initialAlbum = '';
-      if (/^magnet:\?/i.test(url)) {
+      let initialTotalBytes = 0;
+      if (/^ed2k:\/\//i.test(url)) {
+        const parts = url.split('|');
+        if (parts[2]) {
+          try {
+            initialAlbum = decodeURIComponent(parts[2]).trim();
+          } catch {
+            initialAlbum = parts[2].trim();
+          }
+        }
+        if (parts[3]) {
+          const sz = parseInt(parts[3], 10);
+          if (!Number.isNaN(sz) && sz > 0) initialTotalBytes = sz;
+        }
+      } else if (/^magnet:\?/i.test(url)) {
         try {
           const dn = new URL(url).searchParams.get('dn');
           if (dn && dn.trim()) initialAlbum = dn.trim();
@@ -554,6 +580,8 @@ export class DownloadManager extends EventEmitter {
       const folderName =
         engine === 'aria2'
           ? sanitizeFolderName(`[bt] ${identity.linkCode || id}`)
+          : engine === 'amule'
+          ? sanitizeFolderName(`[ed2k] ${identity.linkCode || id}`)
           : sanitizeFolderName(title);
       const outputDir = path.join(baseDir, engineSub, folderName);
 
@@ -573,7 +601,7 @@ export class DownloadManager extends EventEmitter {
         progress: 0,
         speedBytesPerSec: 0,
         downloadedBytes: 0,
-        totalBytes: 0,
+        totalBytes: initialTotalBytes,
         fileNames: [],
         createdAt: Date.now(),
         elapsedMs: 0,
@@ -632,6 +660,11 @@ export class DownloadManager extends EventEmitter {
         }
       }
       this.active.delete(taskId);
+    }
+
+    if (task.engine === 'amule' && /^ed2k:\/\//i.test(task.url)) {
+      const hash = (task.url.split('|')[4] || '').trim();
+      if (hash) this.amule.pauseByHash(hash).catch(() => {});
     }
 
     if (task.status !== 'completed') {
@@ -870,6 +903,9 @@ export class DownloadManager extends EventEmitter {
     } else if (task.engine === 'aria2') {
       fs.mkdirSync(task.outputDir, { recursive: true });
       this.runAria2(task, config);
+    } else if (task.engine === 'amule') {
+      fs.mkdirSync(task.outputDir, { recursive: true });
+      this.runAmule(task, config);
     } else {
       fs.mkdirSync(task.outputDir, { recursive: true });
       this.runDirectHttp(task, config);
@@ -1788,11 +1824,12 @@ export class DownloadManager extends EventEmitter {
   }
 
   private async runAria2(task: TaskItem, config: AppConfig): Promise<void> {
+    const btPy = this.engines.resolveBtPython();
     const resolved = this.engines.resolveBinary('aria2c', config);
-    if (!resolved.path) {
+    if (!btPy && !resolved.path) {
       this.failTask(
         task,
-        '未找到 aria2c.exe。请在「首选项 -> 引擎与插件」指定 aria2c 路径，或重新运行构建脚本自动拉取。'
+        '未找到 BT 下载引擎（libtorrent / aria2c）。请在「首选项 -> 引擎与插件」检查引擎状态。'
       );
       return;
     }
@@ -1807,9 +1844,10 @@ export class DownloadManager extends EventEmitter {
     const proxyPlan = await resolveEffectiveProxy(task, config, decision.proxyPolicy);
     if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
     const isDirect = proxyPlan.mode === 'direct';
-    this.appendLog(task, `连接方式: ${proxyPlan.label}`);
+    this.appendLog(task, `连接方式: ${proxyPlan.label}（P2P 默认直连防机场风控）`);
 
-    const trackers = await getBtTrackersString();
+    const trackersList = await getBtTrackersList();
+    const trackers = trackersList.join(',');
     if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
 
     // Auto-shorten legacy long outer folder paths from earlier versions so retrying immediately works
@@ -1839,52 +1877,93 @@ export class DownloadManager extends EventEmitter {
         targetInput = savedTempTorrentPath;
         this.appendLog(task, `复用已缓存的种子元数据: ${existingTorrent}`);
       } else {
-        this.appendLog(task, '正在拉取磁力种子元数据（用于检测并精简超长路径）...');
+        this.appendLog(task, `正在拉取磁力种子元数据（已注入 ${trackersList.length} 个公共 Tracker）...`);
         this.emit('tasks-updated', this.store.getTasks());
 
-        const metaArgs: string[] = [
-          '--dir',
-          task.outputDir,
-          '--bt-metadata-only=true',
-          '--bt-save-metadata=true',
-          '--enable-dht=true',
-          '--enable-dht6=false',
-          `--dht-file-path=${dhtFile}`,
-          '--enable-peer-exchange=true',
-          '--bt-enable-lpd=true',
-          '--bt-max-peers=80',
-          '--summary-interval=1',
-          '--console-log-level=notice',
-          '--human-readable=false',
-          `--bt-tracker=${trackers}`
-        ];
-        if (!isDirect && proxyPlan.proxyUrl) {
-          metaArgs.push(`--all-proxy=${proxyPlan.proxyUrl}`);
-        }
-        metaArgs.push(targetInput);
-
-        await new Promise<void>((resolveMeta) => {
-          const metaProc = spawn(resolved.path, metaArgs, {
-            env: buildChildEnv(isDirect),
-            windowsHide: true
+        let ltMetaOk = false;
+        const ltDhtPath = path.join(this.store.paths.dataDir, 'lt-dht.state');
+        if (btPy && isDirect) {
+          const ltMetaCfg = JSON.stringify({
+            magnet: targetInput,
+            outputDir: task.outputDir,
+            dhtStatePath: ltDhtPath,
+            trackers: trackersList,
+            timeoutSec: 75
           });
-          handle.proc = metaProc;
-          const onMetaData = (chunk: Buffer) => {
-            if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
-            for (const raw of decodeChunk(chunk).split(/[\r\n]+/)) {
-              const clean = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
-              const pm = clean.match(/CN:(\d+)/i);
-              if (pm) {
-                task.currentFileName = `检索元数据 (节点: ${pm[1]})`;
-                this.emit('tasks-updated', this.store.getTasks());
+          const ltCode = await new Promise<number>((resolveLt) => {
+            const mp = spawn(btPy.exe, ['-u', btPy.script, 'metadata', ltMetaCfg], {
+              env: buildChildEnv(true),
+              windowsHide: true
+            });
+            handle.proc = mp;
+            const onLtOut = (chunk: Buffer) => {
+              if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+              for (const raw of decodeChunk(chunk).split(/[\r\n]+/).filter(Boolean)) {
+                if (raw.startsWith('OMNIDL_BT_META_PEERS|')) {
+                  const pCnt = raw.split('|')[1] || '0';
+                  task.currentFileName = `libtorrent 检索元数据 (节点: ${pCnt})`;
+                  this.emit('tasks-updated', this.store.getTasks());
+                } else if (raw.startsWith('OMNIDL_BT_META_OK|')) {
+                  ltMetaOk = true;
+                }
               }
-            }
-          };
-          metaProc.stdout?.on('data', onMetaData);
-          metaProc.stderr?.on('data', onMetaData);
-          metaProc.on('close', () => resolveMeta());
-          metaProc.on('error', () => resolveMeta());
-        });
+            };
+            mp.stdout?.on('data', onLtOut);
+            mp.on('close', (c) => resolveLt(c ?? 1));
+            mp.on('error', () => resolveLt(88));
+          });
+          if (ltCode === 0 && ltMetaOk) {
+            this.appendLog(task, 'libtorrent 已高速获取种子元数据');
+          }
+        }
+
+        if (!ltMetaOk && !handle.pausedByUser && this.active.get(task.id) === handle && resolved.path) {
+          const metaArgs: string[] = [
+            '--dir',
+            task.outputDir,
+            '--bt-metadata-only=true',
+            '--bt-save-metadata=true',
+            '--enable-dht=true',
+            '--enable-dht6=true',
+            `--dht-file-path=${dhtFile}`,
+            '--enable-peer-exchange=true',
+            '--bt-enable-lpd=true',
+            '--bt-max-peers=120',
+            '--peer-agent=qBittorrent/4.6.5',
+            '--peer-id-prefix=-qB4650-',
+            '--summary-interval=1',
+            '--console-log-level=notice',
+            '--human-readable=false',
+            `--bt-tracker=${trackers}`
+          ];
+          if (!isDirect && proxyPlan.proxyUrl) {
+            metaArgs.push(`--all-proxy=${proxyPlan.proxyUrl}`);
+          }
+          metaArgs.push(targetInput);
+
+          await new Promise<void>((resolveMeta) => {
+            const metaProc = spawn(resolved.path, metaArgs, {
+              env: buildChildEnv(isDirect),
+              windowsHide: true
+            });
+            handle.proc = metaProc;
+            const onMetaData = (chunk: Buffer) => {
+              if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+              for (const raw of decodeChunk(chunk).split(/[\r\n]+/)) {
+                const clean = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
+                const pm = clean.match(/CN:(\d+)/i);
+                if (pm) {
+                  task.currentFileName = `检索元数据 (节点: ${pm[1]})`;
+                  this.emit('tasks-updated', this.store.getTasks());
+                }
+              }
+            };
+            metaProc.stdout?.on('data', onMetaData);
+            metaProc.stderr?.on('data', onMetaData);
+            metaProc.on('close', () => resolveMeta());
+            metaProc.on('error', () => resolveMeta());
+          });
+        }
 
         if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
         const foundTorrent = fs
@@ -1931,6 +2010,105 @@ export class DownloadManager extends EventEmitter {
           `检测到 ${shortened.renamedCount} 个超长文件路径（超 Windows 260 字符限制），已自动精简输出文件名`
         );
       }
+
+      // Fast-path: use qBittorrent-grade libtorrent (omnidl-bt.exe) with uTP + UPnP + 100+ trackers
+      if (btPy && isDirect) {
+        const ltDhtPath = path.join(this.store.paths.dataDir, 'lt-dht.state');
+        const ltCfg = JSON.stringify({
+          torrentPath: targetInput,
+          outputDir: task.outputDir,
+          dhtStatePath: ltDhtPath,
+          trackers: trackersList,
+          selectedIndices: task.selectedFileIndices || [],
+          renameMap: shortened.renameMap || {},
+          speedLimitKBps:
+            config.network.speedLimitEnabled && config.network.speedLimitKBps > 0
+              ? config.network.speedLimitKBps
+              : 0
+        });
+        task.commandPreview = `"${btPy.exe}" omnidl_bt.py download (${trackersList.length} trackers, uTP+UPnP)`;
+        this.appendLog(
+          task,
+          `启动 libtorrent 高速 BT 内核（uTP 穿透 + UPnP + ${trackersList.length} Trackers）-> ${task.outputDir}`
+        );
+        this.emit('tasks-updated', this.store.getTasks());
+
+        const ltExit = await new Promise<number>((resolveLt) => {
+          const ltProc = spawn(btPy.exe, ['-u', btPy.script, 'download', ltCfg], {
+            env: buildChildEnv(true),
+            windowsHide: true
+          });
+          handle.proc = ltProc;
+          const onLtOut = (chunk: Buffer, isErr: boolean) => {
+            if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+            for (const line of decodeChunk(chunk).split(/[\r\n]+/).filter(Boolean)) {
+              if (line.startsWith('OMNIDL_BT_PROG|')) {
+                const p = line.split('|');
+                const dl = parseInt(p[1] || '0', 10) || 0;
+                const tot = parseInt(p[2] || '0', 10) || 0;
+                const pct = parseInt(p[3] || '0', 10) || 0;
+                const spd = parseInt(p[4] || '0', 10) || 0;
+                const peers = parseInt(p[5] || '0', 10) || 0;
+                const seeds = parseInt(p[6] || '0', 10) || 0;
+                task.status = 'downloading';
+                task.downloadedBytes = dl;
+                if (tot > 0) task.totalBytes = tot;
+                task.progress = Math.min(99, pct);
+                task.progressIndeterminate = false;
+                task.speedBytesPerSec = spd;
+                task.currentFileName = `节点: ${peers} (做种: ${seeds})`;
+                if (task.startedAt) task.elapsedMs = Date.now() - task.startedAt;
+                this.emit('tasks-updated', this.store.getTasks());
+                continue;
+              }
+              if (line === 'OMNIDL_BT_DONE' || line.startsWith('OMNIDL_BT_STARTED|')) continue;
+              this.appendLog(task, isErr ? `[stderr] ${line}` : line);
+              this.emit('tasks-updated', this.store.getTasks());
+            }
+          };
+          ltProc.stdout?.on('data', (c) => onLtOut(c, false));
+          ltProc.stderr?.on('data', (c) => onLtOut(c, true));
+          ltProc.on('error', () => resolveLt(88));
+          ltProc.on('close', (c) => resolveLt(c ?? 1));
+        });
+
+        const wasPaused = handle.pausedByUser || this.active.get(task.id) !== handle;
+        if (wasPaused) {
+          this.cleanupActive(task.id, handle);
+          return;
+        }
+        if (ltExit === 0) {
+          this.cleanupActive(task.id, handle);
+          if (savedTempTorrentPath && fs.existsSync(savedTempTorrentPath)) {
+            try {
+              fs.unlinkSync(savedTempTorrentPath);
+            } catch {
+              // ignore
+            }
+          }
+          const stats = scanDirectoryStats(task.outputDir);
+          const mediaFiles = stats.files.filter((f) => !f.endsWith('.aria2') && !f.endsWith('.torrent'));
+          task.downloadedBytes = Math.max(task.downloadedBytes, stats.totalBytes);
+          task.fileNames = mediaFiles;
+          task.completedFiles = mediaFiles.length;
+          task.totalFiles = Math.max(1, mediaFiles.length);
+          if (stats.firstImage) task.thumbnailPath = stats.firstImage;
+          await this.completeTaskWithPostProcess(task, config);
+          return;
+        }
+        if (ltExit !== 88) {
+          this.cleanupActive(task.id, handle);
+          this.failTask(task, `libtorrent 退出码 ${ltExit}（请点「信息」查看日志）`);
+          return;
+        }
+        this.appendLog(task, 'libtorrent 不可用，自动回退至 aria2c 引擎...');
+      }
+    }
+
+    if (!resolved.path) {
+      this.cleanupActive(task.id, handle);
+      this.failTask(task, '未找到 aria2c.exe 备用引擎。');
+      return;
     }
 
     const args: string[] = [
@@ -2099,6 +2277,90 @@ export class DownloadManager extends EventEmitter {
         this.failTask(task, `aria2c 退出码 ${code}（请点「信息」查看日志）`);
       }
     });
+  }
+
+  private async runAmule(task: TaskItem, config: AppConfig): Promise<void> {
+    const handle: ActiveProcess = {
+      lastBytes: 0,
+      lastTick: Date.now()
+    };
+    this.active.set(task.id, handle);
+
+    this.appendLog(task, '连接方式: 强制直连（aMule ED2K/Kad 默认直连防机场风控）');
+    this.appendLog(task, '正在启动便携版 aMule 后台内核并连接 ED2K / Kad 网络...');
+    this.emit('tasks-updated', this.store.getTasks());
+
+    const ok = await this.amule.addEd2kLink(task.url);
+    if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+
+    if (!ok) {
+      this.cleanupActive(task.id, handle);
+      this.failTask(
+        task,
+        '未找到便携版 aMule (bin/amule/amuled.exe) 或提交 ED2K 链接失败，请确认构建产物完整。'
+      );
+      return;
+    }
+
+    const parts = task.url.split('|');
+    const targetHash = (parts[4] || '').trim().toUpperCase();
+    const expectedName = task.albumName || (parts[2] ? decodeURIComponent(parts[2]) : '');
+    if (targetHash) {
+      await this.amule.resumeByHash(targetHash);
+    }
+
+    task.status = 'downloading';
+    task.currentFileName = '正在搜索 ED2K / Kad 节点源...';
+    this.emit('tasks-updated', this.store.getTasks());
+
+    handle.pollTimer = setInterval(async () => {
+      if (handle.pausedByUser || this.active.get(task.id) !== handle) {
+        if (handle.pollTimer) clearInterval(handle.pollTimer);
+        return;
+      }
+
+      const incomingPath = expectedName
+        ? path.join(this.amule.getIncomingDir(), expectedName)
+        : '';
+      if (incomingPath && fs.existsSync(incomingPath)) {
+        const destPath = path.join(task.outputDir, path.basename(incomingPath));
+        try {
+          fs.mkdirSync(task.outputDir, { recursive: true });
+          if (incomingPath !== destPath) {
+            fs.renameSync(incomingPath, destPath);
+          }
+        } catch {
+          // keep in incoming if cross-device
+        }
+        this.cleanupActive(task.id, handle);
+        const finalStats = scanDirectoryStats(task.outputDir);
+        task.downloadedBytes = Math.max(task.totalBytes, finalStats.totalBytes);
+        task.fileNames = finalStats.files.length > 0 ? finalStats.files : [path.basename(incomingPath)];
+        task.completedFiles = task.fileNames.length;
+        task.totalFiles = task.fileNames.length;
+        if (finalStats.firstImage) task.thumbnailPath = finalStats.firstImage;
+        await this.completeTaskWithPostProcess(task, config);
+        return;
+      }
+
+      const list = await this.amule.getDownloads();
+      if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
+      const entry = list.find(
+        (e) =>
+          (targetHash && e.hash === targetHash) ||
+          (expectedName && e.name.toLowerCase() === expectedName.toLowerCase())
+      );
+      if (entry) {
+        if (entry.downloadedBytes > 0) task.downloadedBytes = entry.downloadedBytes;
+        if (entry.totalBytes > 0) task.totalBytes = entry.totalBytes;
+        task.progress = entry.progressPct;
+        task.progressIndeterminate = false;
+        task.speedBytesPerSec = entry.speedBytesPerSec;
+        task.currentFileName = `ED2K 源: ${entry.sources}`;
+        if (task.startedAt) task.elapsedMs = Date.now() - task.startedAt;
+        this.emit('tasks-updated', this.store.getTasks());
+      }
+    }, 2000);
   }
 
   private runDirectHttp(task: TaskItem, config: AppConfig): void {
@@ -2380,6 +2642,7 @@ export class DownloadManager extends EventEmitter {
     for (const taskId of Array.from(this.active.keys())) {
       this.pauseTask(taskId);
     }
+    this.amule.shutdown();
     this.store.saveTasks();
   }
 }

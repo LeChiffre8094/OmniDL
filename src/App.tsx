@@ -411,7 +411,7 @@ export default function App() {
       onDrop={async (e) => {
         e.preventDefault();
         const dropped = Array.from(e.dataTransfer.files || [])
-          .map((f: any) => String(f.path || ''))
+          .map((f) => window.omnidl.getPathForFile(f))
           .filter((p) => /\.torrent$/i.test(p));
         if (dropped.length > 0) {
           const added = await window.omnidl.addUrls(dropped.join('\n'), activeGroup, 'aria2');
@@ -774,10 +774,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.16 — 原生调度 gallery-dl / yt-dlp / aria2 / HTTP');
+                showToastMsg('OmniDL v0.17 — 原生调度 gallery-dl / yt-dlp / libtorrent / aMule');
               }}
             >
-              <span>关于 OmniDL v0.16</span>
+              <span>关于 OmniDL v0.17</span>
             </button>
           </div>
         )}
@@ -814,7 +814,7 @@ export default function App() {
           </button>
           <input
             className="url-input"
-            placeholder="请输入网址、磁力链接 (magnet:?) 或拖入 .torrent 种子，回车立即下载"
+            placeholder="请输入网址、磁力 (magnet:?)、电驴 (ed2k://) 或拖入 .torrent 种子，回车立即下载"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
             onKeyDown={(e) => {
@@ -831,7 +831,8 @@ export default function App() {
             <option value="">自动路由</option>
             <option value="gallery-dl">gallery-dl</option>
             <option value="yt-dlp">yt-dlp</option>
-            <option value="aria2">aria2 (BT/磁力)</option>
+            <option value="aria2">BT / 磁力</option>
+            <option value="amule">aMule (ED2K)</option>
             <option value="http">HTTP 直连</option>
           </select>
           {urlInput && (

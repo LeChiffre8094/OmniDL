@@ -1,4 +1,4 @@
-export type EngineType = 'gallery-dl' | 'yt-dlp' | 'http' | 'aria2';
+export type EngineType = 'gallery-dl' | 'yt-dlp' | 'http' | 'aria2' | 'amule';
 
 export type ProxyPolicy = 'global' | 'direct' | 'proxy';
 
@@ -95,6 +95,7 @@ export interface AppConfig {
     ytDlpPath: string;
     ffmpegPath: string;
     aria2cPath?: string;
+    amulePath?: string;
     customRoutes: CustomRouteRule[];
   };
   advanced: {
@@ -196,7 +197,7 @@ export interface TaskItem {
 }
 
 export interface EngineStatus {
-  name: 'gallery-dl' | 'yt-dlp' | 'ffmpeg' | 'aria2c';
+  name: 'gallery-dl' | 'yt-dlp' | 'ffmpeg' | 'aria2c' | 'amule';
   available: boolean;
   resolvedPath: string;
   source: 'portable' | 'bundled' | 'custom' | 'system' | 'missing';

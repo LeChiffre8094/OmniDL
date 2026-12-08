@@ -115,6 +115,7 @@ export function createDefaultConfig(defaultDownloadsDir: string): AppConfig {
       ytDlpPath: '',
       ffmpegPath: '',
       aria2cPath: '',
+      amulePath: '',
       customRoutes: [
         {
           id: 'route-bunkr',

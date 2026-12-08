@@ -587,7 +587,7 @@ export const PreferencesModal: React.FC<Props> = ({
                           className="btn"
                           onClick={() =>
                             window.omnidl.copyText(
-                              '- PROCESS-NAME,gallery-dl.exe,DIRECT\n- PROCESS-NAME,yt-dlp.exe,DIRECT'
+                              '- PROCESS-NAME,omnidl-bt.exe,DIRECT\n- PROCESS-NAME,aria2c.exe,DIRECT\n- PROCESS-NAME,amuled.exe,DIRECT'
                             )
                           }
                         >
@@ -916,13 +916,15 @@ export const PreferencesModal: React.FC<Props> = ({
                     </button>
                   </div>
                   {engines.map((eng) => {
-                    const key: 'galleryDlPath' | 'ytDlpPath' | 'ffmpegPath' | 'aria2cPath' =
+                    const key: 'galleryDlPath' | 'ytDlpPath' | 'ffmpegPath' | 'aria2cPath' | 'amulePath' =
                       eng.name === 'gallery-dl'
                         ? 'galleryDlPath'
                         : eng.name === 'yt-dlp'
                         ? 'ytDlpPath'
                         : eng.name === 'aria2c'
                         ? 'aria2cPath'
+                        : eng.name === 'amule'
+                        ? 'amulePath'
                         : 'ffmpegPath';
                     return (
                       <div
