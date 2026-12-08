@@ -28,16 +28,37 @@ const api = {
   selectFile: (filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null> =>
     ipcRenderer.invoke('dialog:select-file', filters),
 
-  addUrls: (rawInput: string, group?: string, engine?: EngineType): Promise<TaskItem[]> =>
-    ipcRenderer.invoke('tasks:add', { rawInput, group, engine }),
+  addUrls: (
+    rawInput: string,
+    group?: string,
+    engine?: EngineType,
+    options?: { startImmediately?: boolean; customFolderName?: string }
+  ): Promise<TaskItem[]> =>
+    ipcRenderer.invoke('tasks:add', {
+      rawInput,
+      group,
+      engine,
+      startImmediately: options?.startImmediately,
+      customFolderName: options?.customFolderName
+    }),
 
   pauseTask: (id: string): Promise<void> => ipcRenderer.invoke('tasks:pause', id),
   resumeTask: (id: string): Promise<void> => ipcRenderer.invoke('tasks:resume', id),
   restartTask: (id: string): Promise<void> => ipcRenderer.invoke('tasks:restart', id),
   retryTaskWithProxy: (id: string, proxyOverride: ProxyPolicy): Promise<void> =>
     ipcRenderer.invoke('tasks:retry-with-proxy', { id, proxyOverride }),
-  confirmTorrentSelection: (id: string, indices: number[]): Promise<void> =>
-    ipcRenderer.invoke('tasks:confirm-torrent-selection', { id, indices }),
+  confirmTorrentSelection: (
+    id: string,
+    indices: number[],
+    startImmediately = true,
+    customFolderName = ''
+  ): Promise<void> =>
+    ipcRenderer.invoke('tasks:confirm-torrent-selection', {
+      id,
+      indices,
+      startImmediately,
+      customFolderName
+    }),
   restartAllUnfinished: (): Promise<void> => ipcRenderer.invoke('tasks:restart-unfinished'),
   removeTasks: (ids: string[], deleteFiles: boolean): Promise<void> =>
     ipcRenderer.invoke('tasks:remove', { ids, deleteFiles }),

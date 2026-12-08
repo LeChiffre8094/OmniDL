@@ -1,11 +1,11 @@
-import React, { useMemo, useState } from 'react';
-import { CheckSquare, Download, Film, Filter, Square, X } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { CheckSquare, Clock, Download, Edit3, Film, Filter, FolderOpen, Square, X } from 'lucide-react';
 import { formatBytes, TorrentSelectionPrompt } from '../types';
 
 interface Props {
   prompt: TorrentSelectionPrompt;
-  onConfirm: (indices: number[]) => void;
-  onCancel: () => void;
+  onConfirm: (indices: number[], startImmediately: boolean, customFolderName: string) => void;
+  onClose: () => void;
 }
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|mov|wmv|flv|ts|m2ts|webm|m4v|mpg|mpeg|rmvb)$/i;
@@ -19,7 +19,11 @@ function isLikelySpamFile(relPath: string, length: number): boolean {
   return false;
 }
 
-export const TorrentSelectModal: React.FC<Props> = ({ prompt, onConfirm, onCancel }) => {
+export const TorrentSelectModal: React.FC<Props> = ({ prompt, onConfirm, onClose }) => {
+  const [folderName, setFolderName] = useState(prompt.title || '');
+  const [editingFolder, setEditingFolder] = useState(false);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+
   const [selected, setSelected] = useState<Set<number>>(() => {
     const clean = prompt.files
       .filter((f) => !isLikelySpamFile(f.relPath, f.length))
@@ -59,15 +63,65 @@ export const TorrentSelectModal: React.FC<Props> = ({ prompt, onConfirm, onCance
     setSelected(new Set(clean));
   };
 
+  const submit = (startImmediately: boolean) => {
+    if (selected.size === 0) return;
+    onConfirm(
+      Array.from(selected).sort((a, b) => a - b),
+      startImmediately,
+      folderName.trim()
+    );
+  };
+
+  const isEd2k = prompt.kind === 'ed2k';
+
   return (
-    <div className="modal-backdrop" onClick={onCancel}>
+    <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card torrent-select-modal" onClick={(e) => e.stopPropagation()}>
         <div className="info-header">
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            选择要下载的 BT 文件 — {prompt.title}
-          </span>
-          <button className="icon-btn" onClick={onCancel} title="取消">
+          <span>{isEd2k ? '选择要下载的 ED2K 文件' : '选择要下载的 BT 文件'}</span>
+          <button className="icon-btn" onClick={onClose} title="关闭并取消">
             <X size={16} />
+          </button>
+        </div>
+
+        {/* Dedicated editable download folder name row */}
+        <div className="torrent-folder-row">
+          <FolderOpen size={15} color="var(--accent)" style={{ flexShrink: 0 }} />
+          {editingFolder ? (
+            <input
+              ref={folderInputRef}
+              className="pref-input"
+              style={{ flex: 1, height: 30, fontSize: 13 }}
+              value={folderName}
+              placeholder="输入自定义保存文件夹名"
+              onChange={(e) => setFolderName(e.target.value)}
+              onBlur={() => setEditingFolder(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === 'Escape') {
+                  setEditingFolder(false);
+                }
+              }}
+              autoFocus
+            />
+          ) : (
+            <span
+              className="torrent-folder-name"
+              title={folderName}
+              onDoubleClick={() => setEditingFolder(true)}
+            >
+              {folderName || '(默认目录)'}
+            </span>
+          )}
+          <button
+            className="icon-btn"
+            style={{ width: 28, height: 28, flexShrink: 0 }}
+            title="修改下载文件夹名"
+            onClick={() => {
+              setEditingFolder(true);
+              setTimeout(() => folderInputRef.current?.select(), 20);
+            }}
+          >
+            <Edit3 size={14} />
           </button>
         </div>
 
@@ -96,10 +150,7 @@ export const TorrentSelectModal: React.FC<Props> = ({ prompt, onConfirm, onCance
           {sortedFiles.map((f) => {
             const checked = selected.has(f.index);
             return (
-              <label
-                key={f.index}
-                className={`torrent-file-row ${checked ? 'checked' : ''}`}
-              >
+              <label key={f.index} className={`torrent-file-row ${checked ? 'checked' : ''}`}>
                 <input
                   type="checkbox"
                   checked={checked}
@@ -114,16 +165,16 @@ export const TorrentSelectModal: React.FC<Props> = ({ prompt, onConfirm, onCance
           })}
         </div>
 
-        <div className="info-footer">
-          <button className="btn" onClick={onCancel}>
-            取消并移除任务
+        <div className="info-footer" style={{ justifyContent: 'flex-end' }}>
+          <button className="btn" disabled={selected.size === 0} onClick={() => submit(false)}>
+            <Clock size={14} /> 稍后下载
           </button>
           <button
             className="btn btn-primary"
             disabled={selected.size === 0}
-            onClick={() => onConfirm(Array.from(selected).sort((a, b) => a - b))}
+            onClick={() => submit(true)}
           >
-            <Download size={14} /> 确认开始下载（{selected.size} 个）
+            <Download size={14} /> 开始下载（{selected.size} 个）
           </button>
         </div>
       </div>

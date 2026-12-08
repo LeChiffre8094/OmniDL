@@ -161,8 +161,8 @@ export class EngineManager {
           version = await probeVersion(resolved.path, ['-m', mod, '--version']);
           version = version ? `${version} (常驻预热)` : '常驻预热已就绪';
         } else if (name === 'amule') {
-          version = await probeVersion(resolved.path, ['--version']);
-          version = version || 'aMule ED2K/Kad 已就绪';
+          // Avoid spawning amuled.exe --version which blocks 8s on Windows startup
+          version = 'aMule 3.2.0 (ED2K/Kad)';
         } else {
           const flag = name === 'ffmpeg' ? '-version' : '--version';
           version = await probeVersion(resolved.path, [flag]);

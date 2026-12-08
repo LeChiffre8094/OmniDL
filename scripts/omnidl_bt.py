@@ -3,6 +3,9 @@ import os
 import signal
 import sys
 import time
+import warnings
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 for stream in (sys.stdout, sys.stderr):
     try:
@@ -30,7 +33,20 @@ signal.signal(signal.SIGINT, _handle_stop)
 signal.signal(signal.SIGTERM, _handle_stop)
 
 
-def _create_session(dht_state_path: str, speed_limit_kbps: int = 0) -> "lt.session":
+def _create_session(
+    dht_state_path: str,
+    speed_limit_kbps: int = 0,
+    cache_mb: int = 512,
+    upload_limit_kbps: int = -1,
+) -> "lt.session":
+    safe_cache_mb = max(64, min(2048, int(cache_mb or 512)))
+    # -1 = smart default 1024 KB/s; 0 = unlimited; >0 = user-specified KB/s
+    if upload_limit_kbps == 0:
+        ul_bytes = 0
+    elif upload_limit_kbps > 0:
+        ul_bytes = int(upload_limit_kbps * 1024)
+    else:
+        ul_bytes = 1024 * 1024
     settings = {
         "user_agent": "qBittorrent/4.6.5",
         "peer_fingerprint": "-qB4650-",
@@ -45,21 +61,46 @@ def _create_session(dht_state_path: str, speed_limit_kbps: int = 0) -> "lt.sessi
         "enable_outgoing_tcp": True,
         "announce_to_all_trackers": True,
         "announce_to_all_tiers": True,
-        "connections_limit": 240,
-        "active_downloads": 8,
-        "active_limit": 16,
-        # Cap upload moderately so domestic broadband ACK packets don't choke download speed
-        "upload_rate_limit": 256 * 1024,
+        # High-throughput P2P peer discovery & pipeline tuning
+        "connections_limit": 500,
+        "connection_speed": 100,
+        "active_downloads": 12,
+        "active_limit": 24,
+        "max_out_request_queue": 3000,
+        "max_allowed_in_request_queue": 3000,
+        "request_queue_time": 3,
+        "mixed_mode_algorithm": 0,  # prefer_tcp: avoid uTP jitter throttling TCP peers
+        "allow_multiple_connections_per_ip": True,
+        "dht_upload_rate_limit": 20000,
+        # Disk write RAM cache & socket buffers (256MB / 512MB / 1GB user-selectable)
+        "max_queued_disk_bytes": safe_cache_mb * 1024 * 1024,
+        "recv_socket_buffer_size": 4 * 1024 * 1024,
+        "send_socket_buffer_size": 2 * 1024 * 1024,
+        "send_buffer_watermark": 4 * 1024 * 1024,
+        "send_buffer_low_watermark": 1024 * 1024,
+        "send_buffer_watermark_factor": 150,
+        "aio_threads": 16,
+        "upload_rate_limit": ul_bytes,
         "download_rate_limit": int(speed_limit_kbps * 1024) if speed_limit_kbps > 0 else 0,
         "dht_bootstrap_nodes": (
             "router.bittorrent.com:6881,"
             "router.utorrent.com:6881,"
             "dht.transmissionbt.com:6881,"
-            "dht.aelitis.com:6881"
+            "dht.aelitis.com:6881,"
+            "dht.libtorrent.org:25401"
         ),
     }
 
     ses = lt.session(settings)
+    # Apply optional libtorrent 2.x/1.2 tuning keys safely
+    for opt_k, opt_v in (
+        ("hashing_threads", 4),
+        ("cache_size", (safe_cache_mb * 1024) // 16),
+    ):
+        try:
+            ses.apply_settings({opt_k: opt_v})
+        except Exception:
+            pass
 
     if dht_state_path and os.path.exists(dht_state_path):
         try:
@@ -146,12 +187,30 @@ def _run_download(cfg: dict) -> int:
     trackers = cfg.get("trackers") or []
     selected_indices = cfg.get("selectedIndices") or []
     rename_map = cfg.get("renameMap") or {}
+    flatten_root = bool(cfg.get("flattenRoot", False))
     speed_limit_kbps = int(cfg.get("speedLimitKBps", 0) or 0)
+    upload_limit_kbps = int(cfg.get("uploadLimitKBps", -1) if cfg.get("uploadLimitKBps") is not None else -1)
+    cache_mb = int(cfg.get("cacheMB", 512) or 512)
 
     os.makedirs(output_dir, exist_ok=True)
-    ses = _create_session(dht_state, speed_limit_kbps)
+    ses = _create_session(dht_state, speed_limit_kbps, cache_mb, upload_limit_kbps)
 
     ti = lt.torrent_info(torrent_path)
+
+    # If user customized the folder name, strip the original explicit inner root folder from paths
+    if flatten_root and ti.num_files() > 0:
+        fs_obj = ti.files()
+        for idx0 in range(ti.num_files()):
+            key = str(idx0 + 1)
+            if key in rename_map:
+                continue
+            orig_rel = fs_obj.file_path(idx0).replace("\\", "/")
+            parts = [p for p in orig_rel.split("/") if p]
+            if len(parts) > 1:
+                try:
+                    ti.rename_file(idx0, "/".join(parts[1:]))
+                except Exception:
+                    pass
 
     # Apply Windows MAX_PATH safe renames before adding torrent (keys are 1-based string indices)
     for k, new_rel in rename_map.items():
@@ -166,14 +225,36 @@ def _run_download(cfg: dict) -> int:
     params.ti = ti
     params.save_path = output_dir
 
-    # Add fresh trackers
-    existing_tr = {t.url for t in ti.trackers()}
+    # Properly reassign params.trackers (Boost.Python returns a copy on read!)
+    merged_tr: list[str] = []
+    seen_tr: set[str] = set()
+    try:
+        for t in ti.trackers():
+            u = getattr(t, "url", "")
+            if u and u not in seen_tr:
+                merged_tr.append(u)
+                seen_tr.add(u)
+    except Exception:
+        pass
     for tr in trackers:
-        if tr and tr not in existing_tr:
-            params.trackers.append(tr)
-            existing_tr.add(tr)
+        if tr and tr not in seen_tr:
+            merged_tr.append(tr)
+            seen_tr.add(tr)
+    params.trackers = merged_tr
 
     handle = ses.add_torrent(params)
+
+    # Also explicitly register trackers on handle and force immediate announce + DHT announce
+    for tr in merged_tr:
+        try:
+            handle.add_tracker({"url": tr, "tier": 0})
+        except Exception:
+            pass
+    try:
+        handle.force_reannounce()
+        handle.force_dht_announce()
+    except Exception:
+        pass
 
     # Apply selective file priorities (1-based indices from UI)
     if selected_indices:
@@ -181,9 +262,10 @@ def _run_download(cfg: dict) -> int:
         priorities = [4 if i in sel_set else 0 for i in range(ti.num_files())]
         handle.prioritize_files(priorities)
 
-    handle.set_max_connections(160)
-    handle.set_max_uploads(16)
+    handle.set_max_connections(400)
+    handle.set_max_uploads(32)
 
+    sys.stdout.write(f"[OmniDL-BT] 已挂载 {len(merged_tr)} 个 Tracker，磁盘写入缓存 {cache_mb} MB，正在高速连接做种节点...\n")
     sys.stdout.write(f"OMNIDL_BT_STARTED|{ti.name()}|{ti.num_files()}\n")
     sys.stdout.flush()
 

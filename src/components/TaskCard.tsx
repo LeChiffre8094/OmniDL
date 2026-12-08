@@ -170,7 +170,9 @@ export const TaskCard: React.FC<Props> = ({
 
         <div className="task-bottom">
           <div className="task-progress-group">
-            <span className={`engine-badge ${task.engine}`}>{task.engine}</span>
+            <span className={`engine-badge ${task.engine}`}>
+              {task.engine === 'aria2' ? 'libtorrent' : task.engine}
+            </span>
             <div className="progress-track">
               <div
                 className={`progress-fill ${task.status === 'error' ? 'error' : ''} ${task.progressIndeterminate && isRunning ? 'indeterminate' : ''}`}

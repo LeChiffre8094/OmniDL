@@ -506,13 +506,12 @@ function createWindow(): void {
 }
 
 function registerIpc(): void {
-  ipcMain.handle('app:get-initial-state', async () => {
+  ipcMain.handle('app:get-initial-state', () => {
     const config = store.getConfig();
-    const engineStatuses = await engines.getAllStatuses(config);
     return {
       config,
       tasks: downloader.getTasks(),
-      engines: engineStatuses,
+      engines: [],
       globalRunning: downloader.isGlobalRunning(),
       paths: {
         baseDir: store.paths.baseDir,
@@ -546,8 +545,11 @@ function registerIpc(): void {
     return res.canceled ? null : res.filePaths[0];
   });
 
-  ipcMain.handle('tasks:add', (_, { rawInput, group, engine }) => {
-    const { added, duplicates } = downloader.addUrls(rawInput, group, engine);
+  ipcMain.handle('tasks:add', (_, { rawInput, group, engine, startImmediately, customFolderName }) => {
+    const { added, duplicates } = downloader.addUrls(rawInput, group, engine, {
+      startImmediately,
+      customFolderName
+    });
     if (added.length > 0) {
       mainWindow?.webContents.send('ui:toast', `+ ${added[0].title}`);
     } else if (duplicates.length > 0) {
@@ -562,8 +564,10 @@ function registerIpc(): void {
   ipcMain.handle('tasks:retry-with-proxy', (_, { id, proxyOverride }) =>
     downloader.retryTaskWithProxy(id, proxyOverride)
   );
-  ipcMain.handle('tasks:confirm-torrent-selection', (_, { id, indices }) =>
-    downloader.confirmTorrentSelection(id, indices)
+  ipcMain.handle(
+    'tasks:confirm-torrent-selection',
+    (_, { id, indices, startImmediately, customFolderName }) =>
+      downloader.confirmTorrentSelection(id, indices, startImmediately, customFolderName)
   );
   ipcMain.handle('tasks:restart-unfinished', () => downloader.restartAllUnfinished());
   ipcMain.handle('tasks:remove', (_, { ids, deleteFiles }) =>
@@ -854,7 +858,7 @@ app.whenReady().then(() => {
   store = new StoreManager();
   engines = new EngineManager(store.paths);
   workerPool = new WarmWorkerPool(store.paths);
-  workerPool.warmup();
+  setTimeout(() => workerPool.warmup(), 800);
   downloader = new DownloadManager(store, engines, workerPool);
 
   downloader.on('tasks-updated', (tasks) => {

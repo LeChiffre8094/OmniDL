@@ -69,6 +69,9 @@ export interface AppConfig {
     proxyPass: string;
     speedLimitEnabled: boolean;
     speedLimitKBps: number;
+    uploadSpeedLimitEnabled?: boolean;
+    uploadSpeedLimitKBps?: number;
+    p2pCacheMB?: number;
     cookiesFromFirefox?: boolean;
   };
   appearance: {
@@ -182,6 +185,7 @@ export interface TaskItem {
   completedSubfolderUrls?: string[];
   selectedFileIndices?: number[];
   torrentFileSelectionConfirmed?: boolean;
+  customFolderRenamed?: boolean;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -212,8 +216,10 @@ export interface TorrentFileInfo {
 
 export interface TorrentSelectionPrompt {
   taskId: string;
+  kind?: 'bt' | 'ed2k';
   title: string;
   files: TorrentFileInfo[];
+  ed2kUrls?: string[];
 }
 
 export interface PreviewMediaFile {

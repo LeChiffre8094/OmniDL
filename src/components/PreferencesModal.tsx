@@ -557,6 +557,23 @@ export const PreferencesModal: React.FC<Props> = ({
                         updateSection('network', { maxThreadsPerTask: Number(e.target.value) })
                       }
                     />
+                    <div className="pref-row" style={{ marginTop: 10 }}>
+                      <span className="pref-group-title">
+                        P2P 磁盘写入缓存（BT / 磁力 / ED2K，大缓存减少高网速磁盘卡顿）
+                      </span>
+                      <select
+                        className="pref-select"
+                        value={config.network.p2pCacheMB || 512}
+                        onChange={(e) =>
+                          updateSection('network', { p2pCacheMB: Number(e.target.value) })
+                        }
+                      >
+                        <option value={128}>128 MB（省内存）</option>
+                        <option value={256}>256 MB</option>
+                        <option value={512}>512 MB（推荐）</option>
+                        <option value={1024}>1 GB（高速拉满）</option>
+                      </select>
+                    </div>
                   </div>
                 )}
 
@@ -656,7 +673,7 @@ export const PreferencesModal: React.FC<Props> = ({
                   </div>
                 )}
 
-                {matchesSearch('限速 公共 IP') && (
+                {matchesSearch('限速 上传 下载 公共 IP') && (
                   <div className="pref-group">
                     <div className="pref-row">
                       <span>下载限速（KB/s，0 为不限）</span>
@@ -672,11 +689,38 @@ export const PreferencesModal: React.FC<Props> = ({
                         <input
                           className="pref-input"
                           type="number"
+                          min={0}
                           style={{ width: 100 }}
                           disabled={!config.network.speedLimitEnabled}
                           value={config.network.speedLimitKBps}
                           onChange={(e) =>
                             updateSection('network', { speedLimitKBps: Number(e.target.value) })
+                          }
+                        />
+                      </div>
+                    </div>
+                    <div className="pref-row">
+                      <span>上传限速（P2P，KB/s，0 为不限，关闭则智能限流防占满上行）</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <button
+                          className={`switch ${config.network.uploadSpeedLimitEnabled ? 'on' : ''}`}
+                          onClick={() =>
+                            updateSection('network', {
+                              uploadSpeedLimitEnabled: !config.network.uploadSpeedLimitEnabled
+                            })
+                          }
+                        />
+                        <input
+                          className="pref-input"
+                          type="number"
+                          min={0}
+                          style={{ width: 100 }}
+                          disabled={!config.network.uploadSpeedLimitEnabled}
+                          value={config.network.uploadSpeedLimitKBps ?? 1024}
+                          onChange={(e) =>
+                            updateSection('network', {
+                              uploadSpeedLimitKBps: Math.max(0, Number(e.target.value))
+                            })
                           }
                         />
                       </div>

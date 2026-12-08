@@ -94,6 +94,10 @@ export default function App() {
       setTasks(state.tasks);
       setEngines(state.engines);
       setGlobalRunning(state.globalRunning);
+      window.omnidl
+        .refreshEngines()
+        .then((next) => setEngines(next))
+        .catch(() => {});
     });
 
     const offTasks = window.omnidl.onTasksUpdated((next) => setTasks([...next]));
@@ -173,6 +177,36 @@ export default function App() {
 
   const handleSubmitUrl = async () => {
     if (!urlInput.trim()) return;
+    const rawLines = urlInput
+      .split(/[\r\n]+/)
+      .map((l) => l.trim().replace(/^["']|["']$/g, ''))
+      .filter(Boolean);
+    const ed2kLines = rawLines.filter((l) => /^ed2k:\/\//i.test(l));
+    if (ed2kLines.length > 0 && ed2kLines.length === rawLines.length) {
+      const files = ed2kLines.map((line, i) => {
+        const parts = line.split('|');
+        let name = parts[2] || `ed2k-file-${i + 1}`;
+        try {
+          name = decodeURIComponent(name).trim();
+        } catch {
+          name = name.trim();
+        }
+        const length = parseInt(parts[3] || '0', 10) || 0;
+        return { index: i + 1, relPath: name, length };
+      });
+      const firstName = files[0]?.relPath || 'ED2K 下载';
+      const defaultFolder = firstName.replace(/\.[^.]{1,6}$/, '') || firstName;
+      setTorrentPrompt({
+        taskId: '__ed2k_pending__',
+        kind: 'ed2k',
+        title: defaultFolder,
+        files,
+        ed2kUrls: ed2kLines
+      });
+      setUrlInput('');
+      return;
+    }
+
     const added = await window.omnidl.addUrls(
       urlInput,
       activeGroup,
@@ -181,7 +215,7 @@ export default function App() {
     if (added.length > 0) {
       setUrlInput('');
     } else {
-      showToastMsg('请输入有效网址、magnet:? 磁力链接或 .torrent 种子路径');
+      showToastMsg('请输入有效网址、magnet:? 磁力链接、ed2k:// 链接或 .torrent 种子路径');
     }
   };
 
@@ -774,10 +808,10 @@ export default function App() {
               className="menu-item"
               onClick={() => {
                 setOpenMenu('');
-                showToastMsg('OmniDL v0.17 — 原生调度 gallery-dl / yt-dlp / libtorrent / aMule');
+                showToastMsg('OmniDL v0.18 — 原生调度 gallery-dl / yt-dlp / libtorrent / aMule');
               }}
             >
-              <span>关于 OmniDL v0.17</span>
+              <span>关于 OmniDL v0.18</span>
             </button>
           </div>
         )}
@@ -831,7 +865,7 @@ export default function App() {
             <option value="">自动路由</option>
             <option value="gallery-dl">gallery-dl</option>
             <option value="yt-dlp">yt-dlp</option>
-            <option value="aria2">BT / 磁力</option>
+            <option value="aria2">libtorrent (BT/磁力)</option>
             <option value="amule">aMule (ED2K)</option>
             <option value="http">HTTP 直连</option>
           </select>
@@ -1011,15 +1045,34 @@ export default function App() {
       {torrentPrompt && (
         <TorrentSelectModal
           prompt={torrentPrompt}
-          onConfirm={async (indices) => {
-            const taskId = torrentPrompt.taskId;
+          onConfirm={async (indices, startImmediately, customFolderName) => {
+            const current = torrentPrompt;
             setTorrentPrompt(null);
-            await window.omnidl.confirmTorrentSelection(taskId, indices);
+            if (current.kind === 'ed2k' && current.ed2kUrls) {
+              const pickedUrls = indices
+                .map((idx) => current.ed2kUrls?.[idx - 1])
+                .filter((u): u is string => Boolean(u));
+              if (pickedUrls.length > 0) {
+                await window.omnidl.addUrls(pickedUrls.join('\n'), activeGroup, 'amule', {
+                  startImmediately,
+                  customFolderName
+                });
+              }
+            } else {
+              await window.omnidl.confirmTorrentSelection(
+                current.taskId,
+                indices,
+                startImmediately,
+                customFolderName
+              );
+            }
           }}
-          onCancel={async () => {
-            const taskId = torrentPrompt.taskId;
+          onClose={async () => {
+            const current = torrentPrompt;
             setTorrentPrompt(null);
-            await window.omnidl.removeTasks([taskId], true);
+            if (current.kind !== 'ed2k' && current.taskId) {
+              await window.omnidl.removeTasks([current.taskId], true);
+            }
           }}
         />
       )}

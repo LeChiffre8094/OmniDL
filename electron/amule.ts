@@ -2,6 +2,7 @@ import { ChildProcess, execFile, spawn } from 'child_process';
 import crypto from 'crypto';
 import { net } from 'electron';
 import fs from 'fs';
+import nodeNet from 'net';
 import path from 'path';
 import { AppPaths } from './store';
 
@@ -20,6 +21,17 @@ const EC_PORT = 4712;
 const EC_PASS = 'omnidl-ed2k';
 const EC_PASS_MD5 = crypto.createHash('md5').update(EC_PASS).digest('hex');
 
+const SERVER_MET_MIRRORS = [
+  'http://upd.emule-security.org/server.met',
+  'https://www.gruk.org/server.met',
+  'http://www.gruk.org/server.met'
+];
+
+const NODES_DAT_MIRRORS = [
+  'http://upd.emule-security.org/nodes.dat',
+  'http://www.nodes-dat.com/dl.php?load=nodes&trace=28640713.9721'
+];
+
 function parseHumanSize(valStr: string, unitStr: string): number {
   const val = parseFloat(valStr);
   if (Number.isNaN(val)) return 0;
@@ -28,6 +40,49 @@ function parseHumanSize(valStr: string, unitStr: string): number {
   if (u.startsWith('M')) return Math.round(val * 1024 * 1024);
   if (u.startsWith('K')) return Math.round(val * 1024);
   return Math.round(val);
+}
+
+function waitForTcpPort(port: number, timeoutMs = 8000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const attempt = () => {
+      if (Date.now() > deadline) {
+        resolve(false);
+        return;
+      }
+      const sock = nodeNet.createConnection({ host: '127.0.0.1', port });
+      sock.once('connect', () => {
+        sock.destroy();
+        resolve(true);
+      });
+      sock.once('error', () => {
+        sock.destroy();
+        setTimeout(attempt, 300);
+      });
+    };
+    attempt();
+  });
+}
+
+async function fetchFirstMirror(urls: string[], destPath: string): Promise<boolean> {
+  for (const url of urls) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const res = await net.fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (res.ok) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length > 64) {
+          fs.writeFileSync(destPath, buf);
+          return true;
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+  return false;
 }
 
 export class AmuleManager {
@@ -69,27 +124,52 @@ export class AmuleManager {
     return this.incomingDir;
   }
 
-  private async ensureConfigAndBootstrap(): Promise<void> {
+  private toAmuleConfPath(p: string): string {
+    // wxFileConfig unescapes backslashes (turning E:\OmniDL\data\amule\Temp into mniDLatamuleemp!).
+    // Forward slashes work natively on Windows APIs and are never eaten by wxFileConfig.
+    return path.resolve(p).replace(/\\/g, '/');
+  }
+
+  private async ensureConfigAndBootstrap(
+    log?: (msg: string) => void,
+    cacheMB = 512,
+    uploadLimitKBps = -1
+  ): Promise<void> {
     fs.mkdirSync(this.amuleConfigDir, { recursive: true });
     fs.mkdirSync(this.incomingDir, { recursive: true });
     fs.mkdirSync(this.tempDir, { recursive: true });
 
+    const safeIncoming = this.toAmuleConfPath(this.incomingDir);
+    const safeTemp = this.toAmuleConfPath(this.tempDir);
+    // aMule FileBufferSize is in bytes (clamped to 16MB~64MB for stability while maximizing disk write batching)
+    const amuleBufferBytes = Math.min(64, Math.max(16, Math.round(cacheMB / 8))) * 1024 * 1024;
+    const maxUploadVal = uploadLimitKBps >= 0 ? String(uploadLimitKBps) : '512';
+
     const confPath = path.join(this.amuleConfigDir, 'amule.conf');
+    const desiredSettings: Record<string, string> = {
+      Nick: 'OmniDL',
+      Port: '4662',
+      UDPPort: '4672',
+      UPnPEnabled: '1',
+      ConnectToED2K: '1',
+      ConnectToKad: '1',
+      Autoconnect: '1',
+      Reconnect: '1',
+      AllocateFullFile: '0',
+      FileBufferSize: String(amuleBufferBytes),
+      MaxSourcesPerFile: '800',
+      MaxConnections: '1200',
+      MaxConnectionsPerFiveSeconds: '40',
+      MaxUpload: maxUploadVal,
+      MaxDownload: '0',
+      IncomingDir: safeIncoming,
+      TempDir: safeTemp
+    };
+
     if (!fs.existsSync(confPath)) {
       const conf = [
         '[eMule]',
-        'Nick=OmniDL',
-        'Port=4662',
-        'UDPPort=4672',
-        'UPnPEnabled=1',
-        'ConnectToED2K=1',
-        'ConnectToKad=1',
-        'Autoconnect=1',
-        'Reconnect=1',
-        'MaxUpload=256',
-        'MaxDownload=0',
-        `IncomingDir=${this.incomingDir}`,
-        `TempDir=${this.tempDir}`,
+        ...Object.entries(desiredSettings).map(([k, v]) => `${k}=${v}`),
         '',
         '[ExternalConnect]',
         'AcceptExternalConnections=1',
@@ -99,41 +179,42 @@ export class AmuleManager {
         ''
       ].join('\n');
       fs.writeFileSync(confPath, conf, 'utf-8');
+    } else {
+      // Repair legacy unescaped Windows paths and apply latest performance settings
+      let text = fs.readFileSync(confPath, 'utf-8');
+      for (const [k, v] of Object.entries(desiredSettings)) {
+        const re = new RegExp(`^${k}=.*$`, 'm');
+        if (re.test(text)) {
+          text = text.replace(re, `${k}=${v}`);
+        } else if (text.includes('[eMule]')) {
+          text = text.replace('[eMule]', `[eMule]\n${k}=${v}`);
+        }
+      }
+      fs.writeFileSync(confPath, text, 'utf-8');
     }
 
-    // Seed public server.met and Kad nodes.dat on first run if absent
     const serverMet = path.join(this.amuleConfigDir, 'server.met');
-    if (!fs.existsSync(serverMet)) {
-      try {
-        const res = await net.fetch('http://upd.emule-security.org/server.met');
-        if (res.ok) {
-          const buf = Buffer.from(await res.arrayBuffer());
-          if (buf.length > 32) fs.writeFileSync(serverMet, buf);
-        }
-      } catch {
-        // ignore network errors
-      }
+    if (!fs.existsSync(serverMet) || fs.statSync(serverMet).size < 64) {
+      const ok = await fetchFirstMirror(SERVER_MET_MIRRORS, serverMet);
+      log?.(ok ? '已拉取公共 ED2K 服务器列表 (server.met)' : '未能自动拉取 server.met，将依靠 Kad 网络搜源');
     }
 
     const nodesDat = path.join(this.amuleConfigDir, 'nodes.dat');
-    if (!fs.existsSync(nodesDat)) {
-      try {
-        const res = await net.fetch('http://upd.emule-security.org/nodes.dat');
-        if (res.ok) {
-          const buf = Buffer.from(await res.arrayBuffer());
-          if (buf.length > 32) fs.writeFileSync(nodesDat, buf);
-        }
-      } catch {
-        // ignore network errors
-      }
+    if (!fs.existsSync(nodesDat) || fs.statSync(nodesDat).size < 64) {
+      const ok = await fetchFirstMirror(NODES_DAT_MIRRORS, nodesDat);
+      log?.(ok ? '已拉取 Kad 引导节点表 (nodes.dat)' : '未能自动拉取 nodes.dat');
     }
   }
 
-  public async ensureRunning(): Promise<boolean> {
+  public async ensureRunning(
+    log?: (msg: string) => void,
+    cacheMB = 512,
+    uploadLimitKBps = -1
+  ): Promise<boolean> {
     const bins = this.resolveBinaries();
     if (!bins) return false;
 
-    await this.ensureConfigAndBootstrap();
+    await this.ensureConfigAndBootstrap(log, cacheMB, uploadLimitKBps);
 
     if (!this.daemonProc || this.daemonProc.killed || this.daemonProc.exitCode !== null) {
       this.daemonProc = spawn(bins.amuled, ['-c', this.amuleConfigDir], {
@@ -150,10 +231,16 @@ export class AmuleManager {
       this.daemonProc.on('exit', () => {
         this.daemonProc = null;
       });
-      // Give amuled a moment to open EC port 4712
-      await new Promise((r) => setTimeout(r, 1500));
     }
 
+    const portReady = await waitForTcpPort(EC_PORT, 8000);
+    if (!portReady) {
+      log?.('aMule 控制端口 4712 启动超时，请确认防火墙未拦截 amuled.exe');
+      return false;
+    }
+
+    // Trigger ED2K + Kad connect actively
+    await this.runCmd('connect');
     return true;
   }
 
@@ -172,11 +259,33 @@ export class AmuleManager {
     });
   }
 
-  public async addEd2kLink(link: string): Promise<boolean> {
-    const ok = await this.ensureRunning();
+  public async addEd2kLink(
+    link: string,
+    log?: (msg: string) => void,
+    cacheMB = 512,
+    uploadLimitKBps = -1
+  ): Promise<boolean> {
+    const ok = await this.ensureRunning(log, cacheMB, uploadLimitKBps);
     if (!ok) return false;
     const out = await this.runCmd(`add ${link}`);
-    return !/error|failed/i.test(out) || /added|already/i.test(out);
+    const summary = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('This is amulecmd') && !l.startsWith('Creating client'))
+      .slice(-2)
+      .join(' | ');
+    if (summary) log?.(`[aMule] ${summary}`);
+    return !/connection failed|not connected to amule/i.test(out);
+  }
+
+  public async getNetworkStatusSummary(): Promise<string> {
+    if (!this.daemonProc) return '';
+    const out = await this.runCmd('status');
+    const lines = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => /^(eD2k|Kad|Download|Upload)/i.test(l));
+    return lines.join(' | ');
   }
 
   public async pauseByHash(hash: string): Promise<void> {

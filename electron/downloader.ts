@@ -50,6 +50,8 @@ async function getBtTrackersList(): Promise<string[]> {
     return cachedTrackersStr.split(',').filter(Boolean);
   }
   const urls = [
+    'https://cf.trackerslist.com/best.txt',
+    'https://raw.githubusercontent.com/XIU2/TrackersListCollection/master/best.txt',
     'https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all_ip.txt',
     'https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt'
   ];
@@ -71,7 +73,7 @@ async function getBtTrackersList(): Promise<string[]> {
       // ignore
     }
   }
-  const merged = Array.from(new Set([...collected.slice(0, 120), ...BUILTIN_BT_TRACKERS]));
+  const merged = Array.from(new Set([...collected.slice(0, 180), ...BUILTIN_BT_TRACKERS]));
   cachedTrackersStr = merged.join(',');
   if (collected.length > 0) trackersFetchedAt = Date.now();
   return merged;
@@ -507,10 +509,17 @@ export class DownloadManager extends EventEmitter {
     return total;
   }
 
-  public addUrls(rawInput: string, group = '', forcedEngine?: EngineType): {
+  public addUrls(
+    rawInput: string,
+    group = '',
+    forcedEngine?: EngineType,
+    options?: { startImmediately?: boolean; customFolderName?: string }
+  ): {
     added: TaskItem[];
     duplicates: TaskItem[];
   } {
+    const startImmediately = options?.startImmediately !== false;
+    const customFolder = (options?.customFolderName || '').trim();
     const lines = rawInput
       .split(/[\r\n]+/)
       .map((l) => l.trim().replace(/^["']|["']$/g, ''))
@@ -572,18 +581,31 @@ export class DownloadManager extends EventEmitter {
         const cleanPath = url.replace(/^file:\/\/\/*/i, '');
         initialAlbum = path.basename(cleanPath, path.extname(cleanPath));
       }
+      if (customFolder && lines.length === 1) {
+        initialAlbum = customFolder;
+      }
       const title = formatTaskDisplayTitle(identity.siteName, initialAlbum, identity.linkCode);
 
       const baseDir = config.general.saveDir || this.store.paths.defaultDownloadsDir;
-      const engineSub = config.general.separateByEngine ? engine : '';
-      // Torrents already include their own named subfolder; keep outer folder short to avoid Windows 260-char MAX_PATH error
-      const folderName =
-        engine === 'aria2'
-          ? sanitizeFolderName(`[bt] ${identity.linkCode || id}`)
-          : engine === 'amule'
-          ? sanitizeFolderName(`[ed2k] ${identity.linkCode || id}`)
-          : sanitizeFolderName(title);
+      const engineSub = config.general.separateByEngine ? (engine === 'aria2' ? 'bt' : engine) : '';
+      const displayEngine = engine === 'aria2' ? 'libtorrent' : engine;
+      const folderName = customFolder
+        ? sanitizeFolderName(customFolder)
+        : engine === 'aria2'
+        ? sanitizeFolderName(`[bt] ${identity.linkCode || id}`)
+        : engine === 'amule'
+        ? sanitizeFolderName(`[ed2k] ${identity.linkCode || id}`)
+        : sanitizeFolderName(title);
       const outputDir = path.join(baseDir, engineSub, folderName);
+
+      const initialLogs = [
+        `[${new Date().toLocaleTimeString()}] 任务已创建 -> 网盘: ${identity.siteName} | 识别码: ${
+          identity.linkCode || '-'
+        } | 路由引擎: ${displayEngine}`
+      ];
+      if (!startImmediately) {
+        initialLogs.push(`[${new Date().toLocaleTimeString()}] 已加入任务列表（稍后手动开始）`);
+      }
 
       const task: TaskItem = {
         id,
@@ -593,9 +615,10 @@ export class DownloadManager extends EventEmitter {
         albumName: initialAlbum,
         linkCode: identity.linkCode,
         engine,
-        status: this.globalRunning ? 'queued' : 'paused',
+        status: startImmediately && this.globalRunning ? 'queued' : 'paused',
         saveDir: baseDir,
         outputDir,
+        customFolderRenamed: Boolean(customFolder),
         totalFiles: 0,
         completedFiles: 0,
         progress: 0,
@@ -610,11 +633,7 @@ export class DownloadManager extends EventEmitter {
         colorTag: '',
         group,
         note: '',
-        logs: [
-          `[${new Date().toLocaleTimeString()}] 任务已创建 -> 网盘: ${identity.siteName} | 识别码: ${
-            identity.linkCode || '-'
-          } | 路由引擎: ${engine}`
-        ]
+        logs: initialLogs
       };
 
       tasks.unshift(task);
@@ -625,7 +644,9 @@ export class DownloadManager extends EventEmitter {
       this.store.setTasks(tasks);
       this.scheduleSave();
       this.emit('tasks-updated', tasks);
-      this.pumpQueue();
+      if (startImmediately) {
+        this.pumpQueue();
+      }
     }
 
     return { added, duplicates };
@@ -743,23 +764,82 @@ export class DownloadManager extends EventEmitter {
     setTimeout(() => this.pumpQueue(), 300);
   }
 
-  public confirmTorrentSelection(taskId: string, indices: number[]): void {
+  public confirmTorrentSelection(
+    taskId: string,
+    indices: number[],
+    startImmediately = true,
+    customFolderName = ''
+  ): void {
     const tasks = this.store.getTasks();
     const task = tasks.find((t) => t.id === taskId);
     if (!task) return;
+    const config = this.store.getConfig();
     const clean = Array.from(new Set(indices.filter((n) => Number.isInteger(n) && n > 0))).sort(
       (a, b) => a - b
     );
     task.selectedFileIndices = clean;
     task.torrentFileSelectionConfirmed = true;
     task.totalFiles = clean.length;
-    task.currentFileName = undefined;
-    task.status = 'queued';
     task.errorMessage = undefined;
-    this.appendLog(task, `已确认下载种子内 ${clean.length} 个文件（序号: ${clean.join(',')}）`);
-    this.scheduleSave();
-    this.emit('tasks-updated', tasks);
-    this.pumpQueue();
+
+    const cleanFolder = (customFolderName || '').trim();
+    if (cleanFolder) {
+      const safeFolder = sanitizeFolderName(cleanFolder);
+      const baseDir = config.general.saveDir || this.store.paths.defaultDownloadsDir;
+      const engineSub = config.general.separateByEngine
+        ? task.engine === 'aria2'
+          ? 'bt'
+          : task.engine
+        : '';
+      const newOutputDir = path.join(baseDir, engineSub, safeFolder);
+      if (newOutputDir !== task.outputDir) {
+        const oldDir = task.outputDir;
+        try {
+          fs.mkdirSync(newOutputDir, { recursive: true });
+          if (fs.existsSync(oldDir)) {
+            for (const entry of fs.readdirSync(oldDir)) {
+              const src = path.join(oldDir, entry);
+              const dst = path.join(newOutputDir, entry);
+              try {
+                if (!fs.existsSync(dst)) fs.renameSync(src, dst);
+              } catch {
+                // ignore
+              }
+            }
+            if (fs.readdirSync(oldDir).length === 0) {
+              fs.rmdirSync(oldDir);
+            }
+          }
+          task.outputDir = newOutputDir;
+        } catch {
+          // keep original outputDir if move fails
+        }
+      }
+      task.albumName = cleanFolder;
+      task.title = formatTaskDisplayTitle(task.siteName, cleanFolder, task.linkCode);
+      task.customFolderRenamed = true;
+    }
+
+    if (startImmediately) {
+      task.currentFileName = undefined;
+      task.status = 'queued';
+      this.appendLog(
+        task,
+        `已确认下载种子内 ${clean.length} 个文件（序号: ${clean.join(',')}），保存目录: ${task.outputDir}`
+      );
+      this.scheduleSave();
+      this.emit('tasks-updated', tasks);
+      this.pumpQueue();
+    } else {
+      task.status = 'paused';
+      task.currentFileName = '已加入任务列表（稍后手动开始）';
+      this.appendLog(
+        task,
+        `已确认下载种子内 ${clean.length} 个文件，已加入任务列表（稍后手动开始），保存目录: ${task.outputDir}`
+      );
+      this.scheduleSave();
+      this.emit('tasks-updated', tasks);
+    }
   }
 
   public retryTaskWithProxy(taskId: string, proxyOverride: ProxyPolicy): void {
@@ -808,6 +888,12 @@ export class DownloadManager extends EventEmitter {
           continue;
         }
         this.pauseTask(t.id);
+        if (t.engine === 'amule' && /^ed2k:\/\//i.test(t.url)) {
+          const hash = (t.url.split('|')[4] || '').trim().toUpperCase();
+          if (hash) {
+            this.amule.cancelByHash(hash).catch(() => {});
+          }
+        }
         if (deleteFiles && t.outputDir && fs.existsSync(t.outputDir)) {
           dirsToDelete.push(t.outputDir);
         }
@@ -1850,10 +1936,10 @@ export class DownloadManager extends EventEmitter {
     const trackers = trackersList.join(',');
     if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
 
-    // Auto-shorten legacy long outer folder paths from earlier versions so retrying immediately works
-    if (task.outputDir.length > 95) {
+    // Auto-shorten legacy long outer folder paths from earlier versions unless user customized the folder name
+    if (!task.customFolderRenamed && task.outputDir.length > 95) {
       const baseDir = config.general.saveDir || this.store.paths.defaultDownloadsDir;
-      const engineSub = config.general.separateByEngine ? task.engine : '';
+      const engineSub = config.general.separateByEngine ? (task.engine === 'aria2' ? 'bt' : task.engine) : '';
       const shortDir = path.join(baseDir, engineSub, sanitizeFolderName(`[bt] ${task.linkCode || task.id}`));
       if (shortDir !== task.outputDir) {
         task.outputDir = shortDir;
@@ -2021,10 +2107,15 @@ export class DownloadManager extends EventEmitter {
           trackers: trackersList,
           selectedIndices: task.selectedFileIndices || [],
           renameMap: shortened.renameMap || {},
+          flattenRoot: !!task.customFolderRenamed,
+          cacheMB: config.network.p2pCacheMB || 512,
           speedLimitKBps:
             config.network.speedLimitEnabled && config.network.speedLimitKBps > 0
               ? config.network.speedLimitKBps
-              : 0
+              : 0,
+          uploadLimitKBps: config.network.uploadSpeedLimitEnabled
+            ? Math.max(0, Number(config.network.uploadSpeedLimitKBps || 0))
+            : -1
         });
         task.commandPreview = `"${btPy.exe}" omnidl_bt.py download (${trackersList.length} trackers, uTP+UPnP)`;
         this.appendLog(
@@ -2149,6 +2240,12 @@ export class DownloadManager extends EventEmitter {
     }
     if (config.network.speedLimitEnabled && config.network.speedLimitKBps > 0) {
       args.push(`--max-overall-download-limit=${config.network.speedLimitKBps}K`);
+    }
+    if (config.network.uploadSpeedLimitEnabled) {
+      const ulK = Math.max(0, Number(config.network.uploadSpeedLimitKBps || 0));
+      args.push(`--max-overall-upload-limit=${ulK}K`);
+    } else {
+      args.push('--max-overall-upload-limit=1024K');
     }
     if (decision.extraArgs.trim()) {
       args.push(...splitCliArgs(decision.extraArgs));
@@ -2290,7 +2387,17 @@ export class DownloadManager extends EventEmitter {
     this.appendLog(task, '正在启动便携版 aMule 后台内核并连接 ED2K / Kad 网络...');
     this.emit('tasks-updated', this.store.getTasks());
 
-    const ok = await this.amule.addEd2kLink(task.url);
+    const ok = await this.amule.addEd2kLink(
+      task.url,
+      (msg) => {
+        this.appendLog(task, msg);
+        this.emit('tasks-updated', this.store.getTasks());
+      },
+      config.network.p2pCacheMB || 512,
+      config.network.uploadSpeedLimitEnabled
+        ? Math.max(0, Number(config.network.uploadSpeedLimitKBps || 0))
+        : -1
+    );
     if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
 
     if (!ok) {
@@ -2313,7 +2420,10 @@ export class DownloadManager extends EventEmitter {
     task.currentFileName = '正在搜索 ED2K / Kad 节点源...';
     this.emit('tasks-updated', this.store.getTasks());
 
+    let pollCount = 0;
+    let lastNetSummary = '';
     handle.pollTimer = setInterval(async () => {
+      pollCount++;
       if (handle.pausedByUser || this.active.get(task.id) !== handle) {
         if (handle.pollTimer) clearInterval(handle.pollTimer);
         return;
@@ -2343,6 +2453,14 @@ export class DownloadManager extends EventEmitter {
         return;
       }
 
+      if ((pollCount === 1 || pollCount === 5 || pollCount === 15 || pollCount === 30) && task.downloadedBytes === 0) {
+        const netSummary = await this.amule.getNetworkStatusSummary();
+        if (netSummary && netSummary !== lastNetSummary) {
+          lastNetSummary = netSummary;
+          this.appendLog(task, `[aMule 网络状态] ${netSummary}`);
+        }
+      }
+
       const list = await this.amule.getDownloads();
       if (handle.pausedByUser || this.active.get(task.id) !== handle) return;
       const entry = list.find(
@@ -2357,6 +2475,9 @@ export class DownloadManager extends EventEmitter {
         task.progressIndeterminate = false;
         task.speedBytesPerSec = entry.speedBytesPerSec;
         task.currentFileName = `ED2K 源: ${entry.sources}`;
+        if (task.startedAt) task.elapsedMs = Date.now() - task.startedAt;
+        this.emit('tasks-updated', this.store.getTasks());
+      } else if (pollCount % 5 === 0) {
         if (task.startedAt) task.elapsedMs = Date.now() - task.startedAt;
         this.emit('tasks-updated', this.store.getTasks());
       }

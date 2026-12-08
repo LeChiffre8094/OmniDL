@@ -84,6 +84,9 @@ export function createDefaultConfig(defaultDownloadsDir: string): AppConfig {
       proxyPass: '',
       speedLimitEnabled: false,
       speedLimitKBps: 0,
+      uploadSpeedLimitEnabled: false,
+      uploadSpeedLimitKBps: 1024,
+      p2pCacheMB: 512,
       cookiesFromFirefox: false
     },
     appearance: {
